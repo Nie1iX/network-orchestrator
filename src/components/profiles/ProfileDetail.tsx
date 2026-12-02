@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { alwaysOnKind as enrollmentKind } from "../../alwaysOn";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -174,19 +175,14 @@ export default function ProfileDetail({
   const [policyBusy, setPolicyBusy] = useState(false);
   const isBusy = profileBusy || policyBusy;
 
-  const alwaysOnKind: AlwaysOnKind | null =
-    profile.backend === "wireGuard"
-      ? "wireGuard"
-      : profile.backend === "none"
-        ? "staticRoutes"
-        : null;
+  const alwaysOnKind = enrollmentKind(profile);
   const alwaysOnEntry = alwaysOn?.profiles.find(
     (item) => item.profileId === profile.id && item.kind === alwaysOnKind,
   );
   const canEnableAlwaysOn =
     alwaysOnKind !== null &&
     alwaysOn?.supportedKinds.includes(alwaysOnKind) === true &&
-    (alwaysOnKind === "wireGuard" ||
+    (alwaysOnKind !== "staticRoutes" ||
       (profile.interfaceName.length > 0 && profile.routes.length > 0));
   const rules = [...profile.routing.user, ...profile.routing.base];
   const ruleCount = countPolicyRules(rules);

@@ -7,6 +7,7 @@ import type {
   ConnectionSetCredentialInput, SubscriptionEndpointInfo,
 } from "../types.ts";
 import type { ConnectionSnippet } from "../components/profiles/sets";
+import { alwaysOnKind } from "../alwaysOn.ts";
 import { buildProfileGraph, documentDiff, parseProfileDocument, type ProfileDocument, type JsonValue } from "../profileDocument.ts";
 import { explainProfileDocument } from "./routeExplanation.ts";
 import type { NetworkPathProbe } from "../networkProbe.ts";
@@ -532,7 +533,7 @@ export class SandboxBackend {
     iface("wg-home", 90, false, "up", "wireGuard"),
     iface("tun-happ", 91, false, "up", "xray"),
   ];
-  private enrollment: AlwaysOnListResult = { profiles: [], paused: false, supportedKinds: ["wireGuard", "staticRoutes"] };
+  private enrollment: AlwaysOnListResult = { profiles: [], paused: false, supportedKinds: ["wireGuard", "staticRoutes", "xrayTun", "mihomoTun"] };
   private loginAutostart = false;
   private authMode: VpnAuthMode = "noPrompt";
   private recovered = false;
@@ -862,12 +863,21 @@ export class SandboxBackend {
       case "get_always_on_profiles": return this.enrollment;
       case "set_always_on_profile": {
         const p = this.find(args.id);
-        if (!["wireGuard", "none"].includes(p.backend)) throw new Error("This backend does not support always-on");
+        const kind = alwaysOnKind(p);
+        if (!kind) throw new Error("This backend does not support always-on");
         this.enrollment.profiles = this.enrollment.profiles.filter((e) => e.profileId !== p.id);
-        this.enrollment.profiles.push({ kind: p.backend === "none" ? "staticRoutes" : "wireGuard", profileId: p.id, enabled: true });
+        this.enrollment.profiles.push({ kind, profileId: p.id, enabled: true });
+        if (!this.enrollment.paused && !this.running.has(p.id)) this.dispatch("connect_profile", { id: p.id });
         return { stored: true, active: this.running.has(p.id) };
       }
-      case "remove_always_on_profile": this.enrollment.profiles = this.enrollment.profiles.filter((e) => e.profileId !== args.profileId || e.kind !== args.kind); return { removed: true };
+      case "remove_always_on_profile": {
+        const entry = this.enrollment.profiles.find((e) => e.profileId === args.profileId && e.kind === args.kind);
+        if (!entry) return { removed: false, disconnected: false };
+        this.enrollment.profiles = this.enrollment.profiles.filter((e) => e !== entry);
+        const disconnected = this.running.has(entry.profileId);
+        if (disconnected) this.dispatch("disconnect_profile", { id: entry.profileId });
+        return { removed: true, disconnected };
+      }
       case "resume_always_on": this.enrollment.paused = false; return { resumed: true };
       case "get_login_autostart": return this.loginAutostart;
       case "set_login_autostart": this.loginAutostart = Boolean(args.enabled); return this.loginAutostart;

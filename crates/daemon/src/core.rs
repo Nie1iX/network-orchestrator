@@ -5571,6 +5571,7 @@ impl DaemonCore {
             || owner.starts_with("ovpn:")
             || owner.starts_with("ovpn-probe:")
             || owner.starts_with("xray:")
+            || owner.starts_with("mihomo:")
             || owner.starts_with("cond:")
             || owner.starts_with(INTENT_OWNER_PREFIX)
             || owner == MANUAL_OWNER
@@ -6534,6 +6535,7 @@ impl DaemonCore {
                 || entry.owner.starts_with("wg:")
                 || entry.owner.starts_with("ovpn:")
                 || entry.owner.starts_with("xray:")
+                || entry.owner.starts_with("mihomo:")
                 || entry.resources.is_empty()
                 || !entry
                     .resources
@@ -7899,6 +7901,58 @@ mod xray_core_tests {
             Ok(())
         }
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn always_on_replays_saved_tuns_without_client_and_honors_pause() {
+        use crate::always_on::{replay, AlwaysOnStore};
+        let dir = std::env::temp_dir().join(format!("netmgr-tun-replay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store_path = dir.join("profiles");
+        let store = AlwaysOnStore::new(store_path.clone());
+        let journal = dir.join("state.json");
+        let uid = 1000;
+        store.pause(uid).unwrap();
+        for definition in [
+            json!({"kind":"xrayTun","profile":params()}),
+            json!({"kind":"mihomoTun","profile":{
+                "profileId":"native",
+                "config":"{\"proxies\":[],\"proxy-groups\":[],\"rules\":[\"MATCH,DIRECT\"]}",
+                "routes":[{"destination":"10.30.0.0/16","metric":10}]
+            }}),
+        ] {
+            store
+                .insert(uid, serde_json::from_value(definition).unwrap())
+                .unwrap();
+        }
+        let store = AlwaysOnStore::new(store_path);
+        let events = Events::default();
+        let mut core = DaemonCore::open_with_xray(
+            JournalStore::new(journal.clone()),
+            Box::new(Routes(events.clone())),
+            Box::new(Links),
+            Box::new(Tun(events.clone())),
+            Box::new(Dying(events.clone())),
+        )
+        .unwrap();
+        core.mihomo = Some(Box::new(FakeMihomo {
+            events: events.clone(),
+            journal,
+        }));
+        core.policy = Some(Box::new(Policy(events)));
+
+        assert_eq!(replay(&mut core, &store).unwrap().started, 0);
+        assert!(core.owned(uid).is_empty());
+        store.resume(uid).unwrap();
+        assert_eq!(replay(&mut core, &store).unwrap().started, 2);
+        assert_eq!(core.xray_status(uid, "home").state, TunnelState::Running);
+        assert_eq!(
+            core.mihomo_status(uid, "native").state,
+            TunnelState::Running
+        );
+        assert_eq!(replay(&mut core, &store).unwrap().already_active, 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn mihomo_mixed_policy_prioritizes_scoped_family_and_preserves_full_family() {

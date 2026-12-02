@@ -79,7 +79,7 @@ fn wireguard_plan(
     Ok(plan)
 }
 
-pub fn validate_definition(definition: &AlwaysOnDefinition) -> io::Result<()> {
+pub fn validate_definition(uid: u32, definition: &AlwaysOnDefinition) -> io::Result<()> {
     let owner = definition.owner();
     validate_owner(&owner).map_err(|_| invalid_data())?;
     match definition {
@@ -91,6 +91,7 @@ pub fn validate_definition(definition: &AlwaysOnDefinition) -> io::Result<()> {
                 || owner.starts_with("ovpn:")
                 || owner.starts_with("ovpn-probe:")
                 || owner.starts_with("xray:")
+                || owner.starts_with("mihomo:")
             {
                 return Err(invalid_data());
             }
@@ -111,6 +112,21 @@ pub fn validate_definition(definition: &AlwaysOnDefinition) -> io::Result<()> {
                 .collect();
             validate_apply(&routes).map_err(|_| invalid_data())?;
         }
+        AlwaysOnDefinition::XrayTun(profile) => {
+            if profile.macos_data_root.is_some() {
+                return Err(invalid_data());
+            }
+            net_manager_core::models::validate_secondary(
+                profile.role,
+                &profile.routes,
+                &profile.dns_domains,
+            )
+            .map_err(|_| invalid_data())?;
+            crate::xray::prepare_xray(uid, (**profile).clone(), 1).map_err(|_| invalid_data())?;
+        }
+        AlwaysOnDefinition::MihomoTun(profile) => {
+            crate::mihomo::prepare_mihomo(uid, profile.clone(), 1).map_err(|_| invalid_data())?;
+        }
     }
     Ok(())
 }
@@ -120,7 +136,7 @@ pub fn apply_definition(
     uid: u32,
     definition: &AlwaysOnDefinition,
 ) -> io::Result<bool> {
-    validate_definition(definition)?;
+    validate_definition(uid, definition)?;
     let owner = definition.owner();
     if let Some(existing) = core
         .owned(uid)
@@ -163,6 +179,12 @@ pub fn apply_definition(
                 })
                 .collect();
             core.apply_routes(uid, &profile.profile_id, routes)?;
+        }
+        AlwaysOnDefinition::XrayTun(profile) => {
+            core.connect_xray(uid, (**profile).clone())?;
+        }
+        AlwaysOnDefinition::MihomoTun(profile) => {
+            core.connect_mihomo(uid, profile.clone())?;
         }
     }
     Ok(true)
@@ -365,7 +387,7 @@ impl AlwaysOnStore {
         check_private_dir(&dir, true)?;
         let bytes = serde_json::to_vec(document).map_err(|_| invalid_data())?;
         if bytes.len() > MAX_DOCUMENT_BYTES {
-            return Err(invalid_data());
+            return Err(io::Error::from(io::ErrorKind::FileTooLarge));
         }
         let path = self.path(uid);
         let temp = dir.join("definitions.json.tmp");
@@ -473,7 +495,7 @@ mod tests {
             via: None,
         }];
         let full = AlwaysOnDefinition::WireGuard(full_profile);
-        assert!(validate_definition(&full).is_err());
+        assert!(validate_definition(1000, &full).is_err());
         let dir = test_dir("secondary-full");
         let (mut core, recorder) = fake_core(&dir);
         assert!(apply_definition(&mut core, 1000, &full).is_err());
@@ -483,14 +505,16 @@ mod tests {
             unreachable!()
         };
         invalid.routes.clear();
-        assert!(validate_definition(&AlwaysOnDefinition::WireGuard(invalid.clone())).is_err());
+        assert!(
+            validate_definition(1000, &AlwaysOnDefinition::WireGuard(invalid.clone())).is_err()
+        );
         invalid.routes.push(net_manager_core::models::PolicyRoute {
             destination: "10.77.0.0/24".parse().unwrap(),
             metric: 5,
             via: None,
         });
         invalid.dns_domains = vec!["bad..domain".into()];
-        assert!(validate_definition(&AlwaysOnDefinition::WireGuard(invalid)).is_err());
+        assert!(validate_definition(1000, &AlwaysOnDefinition::WireGuard(invalid)).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -503,7 +527,7 @@ mod tests {
         assert_eq!(plan.dns_domains, ["office.example"]);
         assert_eq!(plan.interface_name.as_deref(), Some("office"));
         assert!(!plan.full_ipv4 && !plan.full_ipv6);
-        assert!(validate_definition(&AlwaysOnDefinition::WireGuard(profile)).is_ok());
+        assert!(validate_definition(1000, &AlwaysOnDefinition::WireGuard(profile)).is_ok());
     }
 
     #[test]
@@ -575,7 +599,13 @@ mod tests {
         use net_manager_core::daemon_protocol::AlwaysOnStaticRoutes;
         use net_manager_core::models::PolicyRoute;
 
-        for owner in ["wg:home", "ovpn:home", "ovpn-probe:home", "xray:home"] {
+        for owner in [
+            "wg:home",
+            "ovpn:home",
+            "ovpn-probe:home",
+            "xray:home",
+            "mihomo:home",
+        ] {
             let definition = AlwaysOnDefinition::StaticRoutes(AlwaysOnStaticRoutes {
                 profile_id: owner.into(),
                 interface_name: "eth0".into(),
@@ -585,7 +615,7 @@ mod tests {
                     via: None,
                 }],
             });
-            assert!(validate_definition(&definition).is_err(), "{owner}");
+            assert!(validate_definition(1000, &definition).is_err(), "{owner}");
         }
     }
 

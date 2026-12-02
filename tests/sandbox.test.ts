@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SandboxBackend } from "../src/sandbox/backend.ts";
-import type { BackendAvailability, Profile, RouteEntry, RouteLookupResult, ServiceCheck, ServiceCheckResult, TunnelStatus } from "../src/types.ts";
+import type { AlwaysOnListResult, BackendAvailability, Profile, RouteEntry, RouteLookupResult, ServiceCheck, ServiceCheckResult, TunnelStatus } from "../src/types.ts";
 
 import { explainProfileDocument } from "../src/sandbox/routeExplanation.ts";
 import type { ProfileDocument } from "../src/profileDocument.ts";
@@ -116,7 +116,25 @@ test("dialog confirmations and always-on use the same IPC contract as Tauri", ()
   assert.equal(backend.invoke("plugin:dialog|message", { buttons: { OkCancelCustom: ["Proceed", "Cancel"] } }), "Proceed");
   backend.invoke("set_always_on_profile", { id: "wg" });
   backend.invoke("remove_always_on_profile", { kind: "wireGuard", profileId: "wg" });
-  assert.deepEqual(backend.invoke("get_always_on_profiles"), { profiles: [], paused: false, supportedKinds: ["wireGuard", "staticRoutes"] });
+  assert.deepEqual((backend.invoke("get_always_on_profiles") as AlwaysOnListResult).profiles, []);
+});
+
+test("boot enrollment accepts both TUN backends but not a local proxy", () => {
+  const backend = new SandboxBackend();
+  for (const [id, kind] of [["xray", "xrayTun"], ["mihomo", "mihomoTun"]]) {
+    assert.deepEqual(backend.invoke("set_always_on_profile", { id }), { stored: true, active: true });
+    const list = backend.invoke("get_always_on_profiles") as AlwaysOnListResult;
+    assert.deepEqual(list.profiles, [{ profileId: id, kind, enabled: true }]);
+    assert.deepEqual(backend.invoke("remove_always_on_profile", { kind, profileId: id }),
+      { removed: true, disconnected: true });
+  }
+  assert.deepEqual((backend.invoke("get_always_on_profiles") as AlwaysOnListResult).profiles, []);
+  const { profiles } = backend.invoke("import_share_link", {
+    link: "vless://synthetic-private-id@node.test:443?security=tls#Proxy", name: "",
+  }) as { profiles: Profile[] };
+  const proxy = profiles.at(-1)!;
+  assert.equal(proxy.xrayMode, "socks");
+  assert.throws(() => backend.invoke("set_always_on_profile", { id: proxy.id }), /does not support always-on/);
 });
 
 test("imported proxy profiles receive distinct synthetic listener ports", () => {

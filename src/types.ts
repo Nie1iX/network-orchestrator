@@ -118,7 +118,7 @@ export interface DaemonStatus {
   message: string;
 }
 
-export type AlwaysOnKind = "wireGuard" | "staticRoutes";
+export type AlwaysOnKind = "wireGuard" | "staticRoutes" | "xrayTun" | "mihomoTun";
 
 export interface AlwaysOnListResult {
   profiles: { kind: AlwaysOnKind; profileId: string; enabled: boolean }[];

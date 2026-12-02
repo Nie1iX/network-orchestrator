@@ -103,7 +103,7 @@ pub fn daemon_error(error: HelperError) -> String {
     }
 }
 
-fn local_proxy(profile: &Profile) -> bool {
+pub(crate) fn local_proxy(profile: &Profile) -> bool {
     profile.backend == TunnelBackend::Xray && profile.xray_mode == XrayMode::Socks
         || profile.backend == TunnelBackend::Mihomo
             && profile
@@ -547,7 +547,7 @@ impl LinuxEngine {
                 PreparedRequest::Mihomo(crate::linux::prepare_linux_mihomo_params(vault, profile)?)
             }
             _ => {
-                let (params, notices) = self.xray_params(vault, profile)?;
+                let (params, notices) = Self::xray_params(vault, profile)?;
                 if params
                     .routes
                     .iter()
@@ -666,8 +666,7 @@ impl LinuxEngine {
         }?;
         Ok(status)
     }
-    fn xray_params(
-        &self,
+    pub(crate) fn xray_params(
         vault: &ConfigVault,
         profile: &Profile,
     ) -> Result<(XrayConnectParams, Vec<String>), String> {
@@ -699,7 +698,7 @@ impl LinuxEngine {
         profile: &Profile,
         method_name: &str,
     ) -> Result<TunnelStatus, String> {
-        let (params, notices) = self.xray_params(vault, profile)?;
+        let (params, notices) = Self::xray_params(vault, profile)?;
         self.execute_xray(profile, &params, &notices, method_name)
     }
 

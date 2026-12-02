@@ -1585,13 +1585,25 @@ pub struct TailscaleReleaseResult {
     pub released: bool,
 }
 
-/// Only these backends support pre-login replay. OpenVPN credentials and Xray
-/// plaintext need a separate persistence/security review before enrollment.
+/// System connections that can be replayed before user sign-in.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AlwaysOnKind {
     WireGuard,
     StaticRoutes,
+    XrayTun,
+    MihomoTun,
+}
+
+impl AlwaysOnKind {
+    pub fn owner(self, profile_id: &str) -> String {
+        match self {
+            Self::WireGuard => format!("wg:{profile_id}"),
+            Self::StaticRoutes => profile_id.to_owned(),
+            Self::XrayTun => format!("xray:{profile_id}"),
+            Self::MihomoTun => format!("mihomo:{profile_id}"),
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1608,6 +1620,8 @@ pub struct AlwaysOnStaticRoutes {
 pub enum AlwaysOnDefinition {
     WireGuard(WireGuardConnectParams),
     StaticRoutes(AlwaysOnStaticRoutes),
+    XrayTun(Box<XrayConnectParams>),
+    MihomoTun(MihomoConnectParams),
 }
 
 impl AlwaysOnDefinition {
@@ -1615,6 +1629,8 @@ impl AlwaysOnDefinition {
         match self {
             Self::WireGuard(_) => AlwaysOnKind::WireGuard,
             Self::StaticRoutes(_) => AlwaysOnKind::StaticRoutes,
+            Self::XrayTun(_) => AlwaysOnKind::XrayTun,
+            Self::MihomoTun(_) => AlwaysOnKind::MihomoTun,
         }
     }
 
@@ -1622,14 +1638,13 @@ impl AlwaysOnDefinition {
         match self {
             Self::WireGuard(profile) => &profile.profile_id,
             Self::StaticRoutes(profile) => &profile.profile_id,
+            Self::XrayTun(profile) => &profile.profile_id,
+            Self::MihomoTun(profile) => &profile.profile_id,
         }
     }
 
     pub fn owner(&self) -> String {
-        match self {
-            Self::WireGuard(profile) => format!("wg:{}", profile.profile_id),
-            Self::StaticRoutes(profile) => profile.profile_id.clone(),
-        }
+        self.kind().owner(self.profile_id())
     }
 }
 

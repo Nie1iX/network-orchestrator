@@ -1334,7 +1334,7 @@ export default function ProfileManager({ onOpenScheme }: { onOpenScheme: (id: st
   };
 
   const onToggleAlwaysOn = async (profile: Profile, kind: AlwaysOnKind, enrolled: boolean) => {
-    if (!enrolled && kind === "wireGuard") {
+    if (!enrolled && kind !== "staticRoutes") {
       const approved = await confirm(
         t("profiles.alwaysOnConfirm"),
         { title: t("profiles.alwaysOnTitle"), kind: "warning" },

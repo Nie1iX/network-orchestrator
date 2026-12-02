@@ -502,14 +502,16 @@ async fn handle<A: Authorizer>(
                     })
                     .collect(),
                 paused: document.paused,
-                supported_kinds: vec![AlwaysOnKind::WireGuard, AlwaysOnKind::StaticRoutes],
+                supported_kinds: vec![
+                    AlwaysOnKind::WireGuard,
+                    AlwaysOnKind::StaticRoutes,
+                    AlwaysOnKind::XrayTun,
+                    AlwaysOnKind::MihomoTun,
+                ],
             })
         }
         method::ALWAYS_ON_SET => {
-            if matches!(
-                request.params["definition"]["kind"].as_str(),
-                Some("openVpn" | "xrayTun")
-            ) {
+            if request.params["definition"]["kind"].as_str() == Some("openVpn") {
                 return Err((
                     ErrorCode::UnsupportedMethod,
                     "always-on backend is not supported".into(),
@@ -517,7 +519,7 @@ async fn handle<A: Authorizer>(
             }
             let params: AlwaysOnSetParams = from_value(request.params)
                 .map_err(|_| invalid("invalid always-on definition".into()))?;
-            validate_definition(&params.definition)
+            validate_definition(uid, &params.definition)
                 .map_err(|_| invalid("invalid always-on definition".into()))?;
             authorize(ctx, peer, Action::SystemNetwork).await?;
             let definition = params.definition;
@@ -546,10 +548,10 @@ async fn handle<A: Authorizer>(
         method::ALWAYS_ON_REMOVE => {
             let params: AlwaysOnRemoveParams = from_value(request.params)
                 .map_err(|_| invalid("invalid always-on removal".into()))?;
-            let owner = match params.kind {
-                AlwaysOnKind::WireGuard => format!("wg:{}", params.profile_id),
-                AlwaysOnKind::StaticRoutes => params.profile_id.clone(),
-            };
+            let owner = params.kind.owner(&params.profile_id);
+            if params.kind == AlwaysOnKind::StaticRoutes {
+                reject_wireguard_owner(&owner)?;
+            }
             validate_owner(&owner).map_err(invalid)?;
             authorize(ctx, peer, Action::SystemNetwork).await?;
             let for_store = owner.clone();
@@ -571,6 +573,12 @@ async fn handle<A: Authorizer>(
                     }
                     AlwaysOnKind::StaticRoutes => {
                         core.remove_owner(uid, &for_core)?;
+                    }
+                    AlwaysOnKind::XrayTun => {
+                        core.disconnect_xray(uid, &params.profile_id)?;
+                    }
+                    AlwaysOnKind::MihomoTun => {
+                        core.disconnect_mihomo(uid, &params.profile_id)?;
                     }
                 }
                 Ok(true)
@@ -1415,7 +1423,16 @@ where
             "always-on store operation failed".into(),
         )
     })?
-    .map_err(|err| (error_code(&err), "always-on store operation failed".into()))
+    .map_err(|err| {
+        if err.kind() == io::ErrorKind::FileTooLarge {
+            (
+                ErrorCode::InvalidParams,
+                "always-on storage limit exceeded".into(),
+            )
+        } else {
+            (error_code(&err), "always-on store operation failed".into())
+        }
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -1565,6 +1582,7 @@ fn reject_wireguard_owner(owner: &str) -> Result<(), Failure> {
         || owner.starts_with("ovpn:")
         || owner.starts_with("ovpn-probe:")
         || owner.starts_with("xray:")
+        || owner.starts_with("mihomo:")
     {
         Err(invalid("reserved tunnel owner prefix".into()))
     } else {
@@ -3222,6 +3240,69 @@ mod tests {
             .await["result"]["removed"],
             true
         );
+        assert!(store.load_uid(1000).unwrap().entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn always_on_tun_enrollment_requires_authorization_and_is_removable_while_paused() {
+        let config = json!({
+            "inbounds":[{"tag":"socks-in","listen":"127.0.0.1","port":1080,"protocol":"socks","settings":{"udp":true}}],
+            "outbounds":[
+                {"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"198.51.100.7","port":443,"users":[{"id":"synthetic","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"none"}},
+                {"tag":"direct","protocol":"freedom"}
+            ],
+            "routing":{"domainStrategy":"AsIs","rules":[]}
+        });
+        let definitions = [
+            ("xrayTun", config),
+            (
+                "mihomoTun",
+                json!({"proxies":[],"proxy-groups":[],"rules":["MATCH,DIRECT"]}),
+            ),
+        ];
+        let denied = Harness::new(AuthDecision::Denied);
+        let mut allowed = Harness::new(AuthDecision::Authorized);
+        let store = AlwaysOnStore::new(allowed.dir.join("profiles"));
+        store.pause(1000).unwrap();
+        Arc::get_mut(&mut allowed.ctx).unwrap().always_on =
+            Some(Arc::new(Mutex::new(store.clone())));
+        let mut unprivileged = denied.hello(1000).await;
+        let mut client = allowed.hello(1000).await;
+
+        for (kind, config) in definitions {
+            let request = json!({"definition":{"kind":kind,"profile":{
+                "profileId":"office","config":config.to_string(),
+                "routes":[{"destination":"203.0.113.0/24","metric":5}]
+            }}});
+            let denied = unprivileged
+                .call(2, method::ALWAYS_ON_SET, request.clone())
+                .await;
+            assert_eq!(error_code(&denied), "notAuthorized");
+            let stored = client.call(2, method::ALWAYS_ON_SET, request).await;
+            assert_eq!(
+                stored["result"],
+                json!({"stored":true,"active":false}),
+                "{stored}"
+            );
+            let list = client.call(3, method::ALWAYS_ON_LIST, Value::Null).await;
+            assert_eq!(
+                list["result"]["profiles"],
+                json!([{
+                    "profileId":"office","kind":kind,"enabled":true
+                }])
+            );
+            let removed = client
+                .call(
+                    4,
+                    method::ALWAYS_ON_REMOVE,
+                    json!({"profileId":"office","kind":kind}),
+                )
+                .await;
+            assert_eq!(
+                removed["result"],
+                json!({"removed":true,"disconnected":false})
+            );
+        }
         assert!(store.load_uid(1000).unwrap().entries.is_empty());
     }
 

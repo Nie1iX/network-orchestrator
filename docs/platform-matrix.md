@@ -50,7 +50,7 @@ SOCKS/HTTP mode and the per-user system proxy. Everything that needs root
 |---|---|---|---|---|
 | Privileged ops | ✅ elevated relaunch | ✅ daemon | ✅ Xray TUN, WireGuard, OpenVPN | Win: `elevationRelaunch` respawn; Linux: `net-manager-daemon` (systemd + polkit + Unix socket); macOS: launchd helper (`SMAppService.daemon`) verifies the app and runs the Xray TUN, WireGuard and OpenVPN executors (utun, routes, DNS, journal); static-route profiles and routing intents run as intents in the helper (`docs/plans/2026-10-27-20-macos-route-intents.md`) |
 | Ask for admin password (polkit policy) | — | ✅ | — | `get/set_vpn_auth_mode`; Settings → System |
-| Always-on before sign-in | — | ✅ | — | WG + static routes only; daemon journal; OVPN/Xray unsupported |
+| Always-on before sign-in | — | ✅ | — | WireGuard, static routes, Xray TUN, Mihomo TUN; not OpenVPN or local proxies |
 | Start at login | — | ✅ | — | `get/set_login_autostart` |
 | Conditional routes | — | ✅ | — | `CondRules` UI; condition = interface address in prefix; applied via daemon |
 | External attach + endpoint bypass | — | ✅ | ❌ | `routes.apply` `attach` spec binds routes to an interface *name* (deferred while absent, rebinds on new ifindex); `/32`/`/128` endpoint bypasses pin to the physical default gateway, metric 50; reconcile re-asserts |
