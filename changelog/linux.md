@@ -10,6 +10,12 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+### Added
+
+- Edit routing rules as a list without loading the diagram. Group by priority or
+  by output (Proxy, Direct, Block, pinned server, interface); both views edit
+  the same draft. Grouping does not change rule precedence.
+
 ## [0.20.0] - 2026-11-18
 
 Core 0.20.0.

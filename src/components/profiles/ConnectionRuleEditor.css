@@ -2,8 +2,8 @@
 .connection-rule-editor > header { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: var(--sp-3); }
 .connection-rule-editor h2, .connection-rule-editor h3 { margin: 0; }
 .connection-rule-editor p, .connection-rule-editor small { color: var(--text-secondary); font-size: var(--fs-xs); }
-.connection-rule-add, .connection-rule-inspector { display: grid; gap: var(--sp-3); padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md); }
-.connection-rule-add label, .connection-rule-inspector label, .connection-rule-dns label { display: grid; gap: var(--sp-1); font-size: var(--fs-xs); color: var(--text-secondary); }
+.connection-rule-add, .connection-rule-inspector { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md); }
+.connection-rule-add label, .connection-rule-inspector label, .connection-rule-dns label { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); font-size: var(--fs-xs); color: var(--text-secondary); }
 .connection-rule-add textarea, .connection-rule-inspector textarea { min-height: 4rem; }
 .connection-rule-add { max-width: 36rem; }
 .connection-rule-workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); align-items: start; }
@@ -16,6 +16,21 @@
 .profile-editor-split .connection-rule-workspace > .connection-rule-default { grid-row: 3; }
 .connection-rule-add > button { justify-self: start; }
 .connection-rule-viewport { min-width: 0; max-width: 100%; max-height: 64vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--r-md); }
+.connection-rule-list, .connection-rule-list-rows { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.connection-rule-list { grid-column: 1; grid-row: 1; }
+.connection-rule-list-rows { max-height: 64vh; overflow: auto; }
+.connection-rule-list > .segmented { align-self: start; flex-wrap: wrap; }
+.connection-rule-list > .segmented [aria-pressed="true"] { color: var(--accent); border-color: var(--accent-border); background: var(--accent-dim); }
+.connection-rule-list-section { flex: none; min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-md); }
+.connection-rule-list-section > h3, .connection-rule-list-section > p { padding: var(--sp-2) var(--sp-3); }
+.connection-rule-list table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.connection-rule-list th, .connection-rule-list td { padding: var(--sp-2) var(--sp-3); border-top: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; font-size: var(--fs-sm); }
+.connection-rule-list th { text-align: left; font-size: var(--fs-xs); color: var(--text-secondary); }
+.connection-rule-list .num { width: 24%; text-align: right; }
+.connection-rule-list th:first-child { width: 49%; }
+.connection-rule-list td > small { display: block; }
+.connection-rule-list td > button { height: auto; min-height: unset; padding: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.connection-rule-list tr.selected { background: var(--accent-dim); }
 .connection-rule-canvas { position: relative; background: var(--bg-input); }
 .connection-rule-lane-label { position: absolute; top: var(--sp-3); color: var(--text-secondary); font-size: var(--fs-xs); }
 .condition-label { left: 16px; }
@@ -35,6 +50,7 @@
 .connection-rule-output.unavailable { border-color: var(--warn-border); }
 .connection-rule-default { padding-left: var(--sp-3); border-left: 2px solid var(--border); }
 .connection-rule-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.connection-rule-actions label { flex-basis: 100%; }
 .connection-rule-dns { border-top: 1px solid var(--border); padding-top: var(--sp-3); }
 .connection-rule-dns > p { margin-block: var(--sp-3); }
 .connection-rule-dns label { margin-block: var(--sp-2); }
@@ -44,4 +60,9 @@
   .connection-rule-workspace.with-inspector { grid-template-columns: minmax(0, 1fr); }
   .connection-rule-workspace > .connection-rule-inspector { grid-column: 1; grid-row: 2; position: static; max-height: 35vh; }
   .connection-rule-workspace > .connection-rule-default { grid-row: 3; }
+}
+@media (760px < width <= 1100px) {
+  .profile-editor-rules .connection-rule-workspace.is-list.with-inspector { grid-template-columns: minmax(0, 1fr) 18rem; }
+  .profile-editor-rules .connection-rule-workspace.is-list > .connection-rule-inspector { grid-column: 2; grid-row: 1; position: sticky; max-height: 64vh; }
+  .profile-editor-rules .connection-rule-workspace.is-list > .connection-rule-default { grid-row: 2; }
 }

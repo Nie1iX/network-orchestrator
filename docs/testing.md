@@ -11,6 +11,11 @@ host VPNs, routes, DNS or proxy settings.
   different output on the canvas or through its inspector. Check the JSON:
   native fields, unrelated values and protected references must be preserved.
   Moving either card changes layout only; priority changes use explicit controls.
+- In Setup → List, compare By priority and By output. Output grouping must keep
+  the same JSON, with each row retaining its layer and position; Proxy, Direct
+  and Block are separate from pinned servers and interfaces. Switching to
+  List (including in Rules and JSON) unmounts the rule canvas. Verify that
+  reopening Setup remembers the rules view and list grouping.
 - Show only referenced outputs and the connection default. DNS settings are a
   separate collapsed service, not an obligatory traffic hop.
 - Check/save a draft without connecting. Applying a saved revision requires a
