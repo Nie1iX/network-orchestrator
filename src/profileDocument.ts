@@ -36,18 +36,30 @@ export function parseProfileDocument(text: string): { document: ProfileDocument 
 }
 
 export function buildProfileGraph(document: ProfileDocument, endpoints: SubscriptionEndpointInfo[]): DocumentGraph {
+  return analyzeProfileDocument(document, endpoints, true);
+}
+
+export function validateEndpointReferences(document: ProfileDocument, endpoints: SubscriptionEndpointInfo[]): DocumentIssue[] {
+  return analyzeProfileDocument(document, endpoints, false).issues;
+}
+
+function analyzeProfileDocument(document: ProfileDocument, endpoints: SubscriptionEndpointInfo[], collectGraph: boolean): DocumentGraph {
   const nodes: DocumentNode[] = [];
   const edges: DocumentEdge[] = [];
   const issues: DocumentIssue[] = [];
   const matches = new Map<string, { endpoint: SubscriptionEndpointInfo; id: string }[]>();
   const add = (path: string, kind: string, label: string, editable: boolean, column: number, order = 0, detail = "") => {
+    if (!collectGraph) return;
     nodes.push({ id: path, path, kind, label: safeLabel(label), detail, editable, column, order });
   };
-  const edge = (from: string, to: string, path: string, label: string) => edges.push({ id: `${from}:${path}->${to}`, from, to, path, label });
+  const edge = (from: string, to: string, path: string, label: string) => {
+    if (collectGraph) edges.push({ id: `${from}:${path}->${to}`, from, to, path, label });
+  };
   const reference = (from: string, key: unknown, path: string, label: string) => {
     const candidates = typeof key === "string" ? matches.get(key) ?? [] : [];
     if (candidates.length !== 1) {
       issues.push({ path, message: candidates.length > 1 ? "Endpoint reference is ambiguous" : "Endpoint reference is missing", severity: "error" });
+      if (!collectGraph) return;
       const id = `/unresolved${path}`;
       add(id, "endpoint", "Unresolved endpoint", false, 3);
       edge(from, id, path, label);
@@ -60,7 +72,7 @@ export function buildProfileGraph(document: ProfileDocument, endpoints: Subscrip
     }
   };
   endpoints.forEach((endpoint, index) => {
-    const id = `/endpoints/${encodeURIComponent(endpoint.key)}:${index}`;
+    const id = collectGraph ? `/endpoints/${encodeURIComponent(endpoint.key)}:${index}` : "";
     add(id, "endpoint", endpoint.name, false, 3, index, endpoint.protocol ?? "Endpoint");
     matches.set(endpoint.key, [...(matches.get(endpoint.key) ?? []), { endpoint, id }]);
   });
@@ -80,17 +92,19 @@ export function buildProfileGraph(document: ProfileDocument, endpoints: Subscrip
     if (!Array.isArray(value)) { add(path, kind, label, editable, 1); return; }
     value.forEach((entry, index) => {
       const item = `${path}/${index}`;
-      const selectors = isObject(entry) ? entry.selectors : null;
-      const summary = Array.isArray(selectors)
-        ? selectors.filter((selector): selector is string => typeof selector === "string").slice(0, 2).map(safeLabel).join(", ")
-        : isObject(entry) && typeof entry.destination === "string" ? safeLabel(entry.destination) : "";
-      const remaining = Array.isArray(selectors) ? Math.max(0, selectors.length - 2) : 0;
-      add(item, kind, label, editable && isObject(entry), 1, index, summary + (remaining ? ` +${remaining}` : ""));
+      if (collectGraph) {
+        const selectors = isObject(entry) ? entry.selectors : null;
+        const summary = Array.isArray(selectors)
+          ? selectors.filter((selector): selector is string => typeof selector === "string").slice(0, 2).map(safeLabel).join(", ")
+          : isObject(entry) && typeof entry.destination === "string" ? safeLabel(entry.destination) : "";
+        const remaining = Array.isArray(selectors) ? Math.max(0, selectors.length - 2) : 0;
+        add(item, kind, label, editable && isObject(entry), 1, index, summary + (remaining ? ` +${remaining}` : ""));
+      }
       if (!isObject(entry)) return;
       const output = isObject(entry.target) ? entry.target : entry;
-      if (output.kind === "proxy" || output.kind === "direct" || output.kind === "block") edge(item, target(output.kind), `${item}/target`, output.kind);
+      if (collectGraph && (output.kind === "proxy" || output.kind === "direct" || output.kind === "block")) edge(item, target(output.kind), `${item}/target`, output.kind);
       if (output.kind === "node") reference(item, output.endpointKey, `${item}/target/endpointKey`, "endpoint");
-      if (output.kind === "interface" && typeof output.interfaceName === "string") {
+      if (collectGraph && output.kind === "interface" && typeof output.interfaceName === "string") {
         const targetId = `/interfaces/${encodeURIComponent(output.interfaceName)}`;
         if (!nodes.some((node) => node.id === targetId)) add(targetId, "interface", output.interfaceName, false, 3);
         edge(item, targetId, `${item}/target/interfaceName`, "interface");
@@ -105,6 +119,7 @@ export function buildProfileGraph(document: ProfileDocument, endpoints: Subscrip
   const settings: Record<string, true> = { name: true, interfaceName: true, autoConnect: true, privateLanDirect: true, xraySocksPort: true, xrayHttpPort: true, useSystemProxy: true, proxyBypass: true, xrayMode: true, xrayTunInterface: true, xrayTunIp: true, xrayTunMtu: true, waitForInterface: true, endpointBypasses: true, xrayDomainStrategy: true, xrayDomainMatcher: true, xrayDirectDomainStrategy: true, xraySplitDefault: true, xrayQuicReject: true, xraySockopts: true, xrayConnectionIdleSecs: true, xrayTunDnsServers: true, tunnelRole: true, tunnelNetworks: true, tunnelDnsDomains: true };
   for (const [key, value] of Object.entries(document.profile)) {
     const path = `/profile/${escape(key)}`;
+    if (!collectGraph && key !== "subscription" && key !== "xrayDns" && key !== "xrayProxyExits" && key !== "routes" && key !== "xrayServiceChecks") continue;
     if (value === null || key === "routing") continue;
     if (key === "mihomo" && isObject(value)) {
       add(path, "setting", "Mihomo", true, 0);
@@ -159,7 +174,7 @@ export function buildProfileGraph(document: ProfileDocument, endpoints: Subscrip
       if (!configured) continue;
       add(path, "dns", "DNS", true, 1);
       if (value.outboundKey !== undefined && value.outboundKey !== null) reference(path, value.outboundKey, `${path}/outboundKey`, "DNS outbound");
-      if (Array.isArray(value.servers)) value.servers.forEach((server, index) => {
+      if (collectGraph && Array.isArray(value.servers)) value.servers.forEach((server, index) => {
         const item = `${path}/servers/${index}`;
         add(item, "dns", "DNS server", isObject(server), 1, index);
         if (isObject(server) && (server.route === "proxy" || server.route === "direct")) edge(item, target(server.route), `${item}/route`, server.route);
@@ -174,7 +189,7 @@ export function buildProfileGraph(document: ProfileDocument, endpoints: Subscrip
         add(`${item}/target`, "target", "Connection target", true, 1, index);
         if (entry.target.kind === "node") reference(item, entry.target.endpointKey, `${item}/target/endpointKey`, "exit endpoint");
         else if (entry.target.kind === "pool" && Array.isArray(entry.target.endpointKeys)) entry.target.endpointKeys.forEach((ref, member) => reference(item, ref, `${item}/target/endpointKeys/${member}`, "pool member"));
-        else if (entry.target.kind === "direct" || entry.target.kind === "rules") edge(item, target(entry.target.kind === "direct" ? "direct" : "proxy"), `${item}/target/kind`, "exit");
+        else if (collectGraph && (entry.target.kind === "direct" || entry.target.kind === "rules")) edge(item, target(entry.target.kind === "direct" ? "direct" : "proxy"), `${item}/target/kind`, "exit");
       });
     } else if (settings[key] === true || key === "id" || key === "backend") continue;
     else if (key === "configPath") add(path, "source", "Managed source", false, 0);
@@ -182,6 +197,7 @@ export function buildProfileGraph(document: ProfileDocument, endpoints: Subscrip
       if (!isObject(value) || Object.keys(value).length > 0) opaque(value, path, key);
     }
   }
+  if (!collectGraph) return { nodes, edges, issues };
   const referencedEndpoints = new Set(edges.map((connection) => connection.to));
   return { nodes: nodes.filter((node) => node.kind !== "endpoint" || referencedEndpoints.has(node.id)), edges, issues };
 }

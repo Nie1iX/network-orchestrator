@@ -1,10 +1,12 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { tr } from "../../i18n";
+import { getRuleListOrder, setRuleListOrder, type RuleEditorView } from "../../prefs";
 import type { NetworkInterface, SubscriptionEndpointInfo } from "../../types";
 import { type JsonValue, type ProfileDocument, changeRoutingRuleLayer, connectDocumentNode, moveRoutingRule, removeDocumentValue, setDocumentValue } from "../../profileDocument";
 import "./ConnectionRuleEditor.css";
 
 interface Props {
+  view: RuleEditorView;
   document: ProfileDocument;
   endpoints: SubscriptionEndpointInfo[];
   interfaces: NetworkInterface[];
@@ -23,9 +25,9 @@ const OUTPUT_SIZE = { width: 240, height: 72 };
 const categories = [["routes", "Policy route"]] as const;
 function getRules(document: ProfileDocument): Rule[] {
   const routing = document.profile.routing;
-  if (routing === null || typeof routing !== "object" || Array.isArray(routing)) return [];
+  const layers = routing !== null && typeof routing === "object" && !Array.isArray(routing) ? routing : {};
   return (["user", "base"] as const).flatMap((layer) => {
-    const values = routing[layer];
+    const values = layers[layer];
     return Array.isArray(values) ? values.flatMap((value, index) => value !== null && typeof value === "object" && !Array.isArray(value)
       ? [{ path: `/profile/routing/${layer}/${index}`, key: "routing", index, kind: layer === "user" ? "User rule" : "Base rule", value: value as Record<string, JsonValue> }] : []) : [];
   }).concat(categories.flatMap(([key, kind]) => {
@@ -63,22 +65,178 @@ function remainder(document: ProfileDocument): string {
   return tr("Other destinations follow system routing");
 }
 
-export default function ConnectionRuleEditor({ document, endpoints, interfaces, selectedPath, onSelect, onChange, disabled = false }: Props) {
+function RuleCanvas({ rules, exits, selectedPath, onSelect, disabled, canRewire, convertExit, revision }: Pick<Props, "selectedPath" | "onSelect" | "disabled"> & {
+  rules: Rule[];
+  exits: Exit[];
+  revision: number;
+  canRewire: (rule: Rule) => boolean;
+  convertExit: (rule: Rule, id: string) => void;
+}) {
+  const [positions, setPositions] = useState<Record<string, Point>>({});
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    setPositions((current) => Object.keys(current).length ? {} : current);
+  }, [revision]);
+  const usedIds = new Set(["proxy", ...rules.map(outputId)]);
+  const usedExits = exits.filter((exit) => usedIds.has(exit.id));
+  const pointFor = (id: string, index: number, output = false): Point => positions[id] ?? { x: output ? Math.max(520, viewportWidth - 272) : 16, y: 48 + index * (output ? 88 : 144) };
+  const wires: Record<string, Wire> = {};
+  rules.forEach((rule, index) => {
+    const outputIndex = usedExits.findIndex((exit) => exit.id === outputId(rule));
+    if (outputIndex < 0) return;
+    const from = pointFor(`condition:${rule.path}`, index);
+    const to = pointFor(`output:${outputId(rule)}`, outputIndex, true);
+    wires[rule.path] = { x1: from.x + CONDITION_SIZE.width, y1: from.y + CONDITION_SIZE.height / 2,
+      x2: to.x, y2: to.y + OUTPUT_SIZE.height / 2 };
+  });
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const resize = () => setViewportWidth(viewport.clientWidth);
+    resize();
+    const observer = new ResizeObserver(resize); observer.observe(viewport);
+    return () => observer.disconnect();
+  }, []);
+  const beginDrag = (event: React.PointerEvent<HTMLElement>, kind: Drag["kind"], id: string, point: Point) => {
+    if (disabled || !event.isPrimary || event.button !== 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDrag({ kind, id, pointerId: event.pointerId, x: event.clientX, y: event.clientY, start: point,
+      scroll: { x: viewportRef.current?.scrollLeft ?? 0, y: viewportRef.current?.scrollTop ?? 0 } });
+  };
+  const pointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (drag.kind === "wire") {
+      const hit = globalThis.document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-output-id]");
+      const rule = rules.find((item) => item.path === drag.id);
+      if (rule && hit?.dataset.outputId) convertExit(rule, hit.dataset.outputId);
+    }
+    setDrag(null);
+  };
+  const moveWithKeyboard = (event: React.KeyboardEvent<HTMLElement>, id: string, point: Point) => {
+    const delta = ({ ArrowLeft: [-20, 0], ArrowRight: [20, 0], ArrowUp: [0, -20], ArrowDown: [0, 20] } as Record<string, number[]>)[event.key];
+    if (disabled || !event.altKey || !delta) return;
+    event.preventDefault(); setPositions((current) => ({ ...current, [id]: { x: Math.max(16, point.x + delta[0]), y: Math.max(48, point.y + delta[1]) } }));
+  };
+  const extent = Object.values(positions).reduce((size, point) => ({ x: Math.max(size.x, point.x + 312), y: Math.max(size.y, point.y + 160) }), { x: Math.max(800, viewportWidth), y: Math.max(360, rules.length * 144 + 64, usedExits.length * 88 + 64) });
+  return (
+    <div className="connection-rule-viewport" ref={viewportRef}><div className="connection-rule-canvas" ref={canvasRef} style={{ width: extent.x, height: extent.y }}
+      onPointerMove={(event) => {
+        if (!drag || drag.pointerId !== event.pointerId) return;
+        if (drag.kind === "card") setPositions((current) => ({ ...current, [drag.id]: {
+          x: Math.max(16, drag.start.x + event.clientX - drag.x + (viewportRef.current?.scrollLeft ?? 0) - drag.scroll.x),
+          y: Math.max(48, drag.start.y + event.clientY - drag.y + (viewportRef.current?.scrollTop ?? 0) - drag.scroll.y),
+        } })); else setDrag({ ...drag, x: event.clientX, y: event.clientY });
+      }} onPointerUp={pointerUp} onPointerCancel={() => setDrag(null)} onLostPointerCapture={() => setDrag(null)}>
+      <div className="connection-rule-lane-label condition-label">{tr("Conditions")}</div><div className="connection-rule-lane-label output-label">{tr("Outputs")}</div>
+      <svg className="connection-rule-wires" aria-hidden="true">{Object.entries(wires).map(([path, line]) => <line key={path} className={path === selectedPath ? "selected" : undefined} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2}/>)}
+        {drag?.kind === "wire" && wires[drag.id] && canvasRef.current && <line className="connection-rule-wiring" x1={wires[drag.id].x1} y1={wires[drag.id].y1} x2={drag.x - canvasRef.current.getBoundingClientRect().left} y2={drag.y - canvasRef.current.getBoundingClientRect().top}/>}</svg>
+      {rules.map((rule, index) => {
+        const id = `condition:${rule.path}`; const point = pointFor(id, index);
+        return <article key={rule.path} className={`connection-rule-card${selectedPath === rule.path ? " selected" : ""}`} style={{ left: point.x, top: point.y, ...CONDITION_SIZE }} data-condition-path={rule.path} tabIndex={0}
+          onClick={() => onSelect(rule.path)} onPointerDown={(event) => { if ((event.target as HTMLElement).closest("button")) return; beginDrag(event, "card", id, point); onSelect(rule.path); }}
+          onKeyDown={(event) => { moveWithKeyboard(event, id, point); if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelect(rule.path); } }}>
+          <strong title={selector(rule)}>{selector(rule) || tr("Empty condition")}</strong><small>{tr(rule.kind)} · {rule.index + 1}</small>
+          {rule.key === "routes" && <small>{tr("Metric {metric}", { metric: Number(rule.value.metric ?? 0) })}</small>}
+          <button type="button" className="connection-rule-wire" data-condition-port={rule.path} disabled={disabled || !canRewire(rule)} aria-label={tr("Drag to rewire output")} onPointerDown={(event) => { if (canRewire(rule)) beginDrag(event, "wire", rule.path, point); }}/>
+        </article>;
+      })}
+      {usedExits.map((exit, index) => {
+        const id = `output:${exit.id}`; const point = pointFor(id, index, true);
+        return <article key={exit.id} className={`connection-rule-output${exit.unavailable ? " unavailable" : ""}`} data-output-id={exit.id} style={{ left: point.x, top: point.y, ...OUTPUT_SIZE }} tabIndex={0}
+          onPointerDown={(event) => beginDrag(event, "card", id, point)} onKeyDown={(event) => moveWithKeyboard(event, id, point)}>
+          <strong>{exit.label}</strong>{exit.detail && <small>{exit.detail}</small>}
+        </article>;
+      })}
+    </div></div>
+  );
+}
+
+function RuleList({ rules, exits, selectedPath, onSelect, xray }: Pick<Props, "selectedPath" | "onSelect"> & {
+  rules: Rule[];
+  exits: Exit[];
+  xray: boolean;
+}) {
+  const [order, setOrder] = useState(getRuleListOrder);
+  const chooseOrder = (next: typeof order) => {
+    setOrder(next);
+    setRuleListOrder(next);
+  };
+  const byOutput = xray && order === "output";
+  const actions = [["proxy", "Proxy"], ["direct", "Direct"], ["block", "Block"]] as const;
+  const groups = new Map<string, Rule[]>();
+  for (const rule of rules) {
+    const id = outputId(rule);
+    const group = rule.key === "routes" ? "routes" : !byOutput ? rule.kind
+      : id.startsWith("node:") ? "node" : id.startsWith("interface:") ? "interface"
+      : actions.some(([action]) => id === action) ? id : "other";
+    const rows = groups.get(group);
+    if (rows) rows.push(rule);
+    else groups.set(group, [rule]);
+  }
+  const sections = byOutput
+    ? [...actions, ["node", "Pinned servers"], ["interface", "Interfaces"], ["other", "Other outputs"]] as const
+    : [["User rule", "User layer"], ["Base rule", "Base layer"]] as const;
+  const visible = [...sections, ["routes", "Policy routes"] as const]
+    .filter(([key]) => groups.has(key) || (byOutput && actions.some(([action]) => key === action)));
+  const labels = new Map(exits.map((exit) => [exit.id, exit]));
+  const proxy = labels.get("proxy");
+
+  return <div className="connection-rule-list">
+    {xray && <div className="segmented" role="group" aria-label={tr("Rule list view")}>
+      <button type="button" className="btn-sm" aria-pressed={!byOutput} onClick={() => chooseOrder("priority")}>{tr("By priority")}</button>
+      <button type="button" className="btn-sm" aria-pressed={byOutput} onClick={() => chooseOrder("output")}>{tr("By output")}</button>
+    </div>}
+    {byOutput && <p>{tr("Grouping by output does not change which rule runs first.")}</p>}
+    <div className="connection-rule-list-rows">
+    {!visible.length && <p>{tr("No rules")}</p>}
+    {visible.map(([key, title]) => {
+      const rows = groups.get(key);
+      return <section key={key} className="connection-rule-list-section">
+        <h3>{tr(title)}</h3>
+        {rows ? <table aria-label={tr(title)}>
+          <thead><tr><th scope="col">{tr("Selector")}</th><th scope="col">{tr("Output")}</th><th scope="col" className="num">{tr("Position")}</th></tr></thead>
+          <tbody>{rows.map((rule) => {
+            const id = outputId(rule);
+            const exit = labels.get(id);
+            const transport = [
+              typeof rule.value.port === "number" ? `${tr("Port")}: ${rule.value.port}` : null,
+              typeof rule.value.network === "string" ? `${tr("Network")}: ${rule.value.network}` : null,
+            ].filter(Boolean).join(" · ");
+            return <tr key={rule.path} className={selectedPath === rule.path ? "selected" : undefined}>
+              <td><button type="button" className="btn-ghost btn-sm" aria-pressed={selectedPath === rule.path} onClick={() => onSelect(rule.path)}>{selector(rule) || tr("Empty condition")}</button>
+                {transport && <small>{transport}</small>}
+                {rule.key === "routes" && <small>{tr("Metric {metric}", { metric: Number(rule.value.metric ?? 0) })}</small>}
+              </td>
+              <td>{rule.key === "routes" ? proxy?.label : id === "proxy" ? tr("Proxy") : exit?.label ?? tr("Unavailable output")}
+                {id === "proxy" && rule.key !== "routes" && <small>{proxy?.label}</small>}
+                {exit?.unavailable && <small>{tr("Unavailable output")}</small>}
+              </td>
+              <td className="num">{rule.index + 1}{byOutput && rule.key !== "routes" && <small>{tr(rule.kind === "User rule" ? "User layer" : "Base layer")}</small>}</td>
+            </tr>;
+          })}</tbody>
+        </table> : <p>{tr("No rules")}</p>}
+      </section>;
+    })}
+    </div>
+  </div>;
+}
+
+export default function ConnectionRuleEditor({ view, document, endpoints, interfaces, selectedPath, onSelect, onChange, disabled = false }: Props) {
   const rules = useMemo(() => getRules(document), [document]);
   const xray = document.profile.backend === "xray";
   const mihomo = document.profile.backend === "mihomo";
   const selected = rules.find((rule) => rule.path === selectedPath) ?? null;
-  const [positions, setPositions] = useState<Record<string, Point>>({});
-  const [drag, setDrag] = useState<Drag | null>(null);
-  const [viewportWidth, setViewportWidth] = useState(0);
+  const [canvasRevision, setCanvasRevision] = useState(0);
+  const resetCanvas = () => { if (view === "graph") setCanvasRevision((revision) => revision + 1); };
   const [adding, setAdding] = useState(false);
   const [draftKind, setDraftKind] = useState(xray ? "routing" : "routes");
   const [draftSelector, setDraftSelector] = useState("");
   const [draftExit, setDraftExit] = useState("proxy");
   const [notice, setNotice] = useState<string | null>(null);
   const [selectorDraft, setSelectorDraft] = useState<{ path: string; text: string; encoded: string } | null>(null);
-  const viewportRef = useRef<HTMLDivElement>(null);
-  const canvasRef = useRef<HTMLDivElement>(null);
   const connectionName = typeof document.profile.name === "string" ? document.profile.name : tr("This connection");
   const subscriptionValue = document.profile.subscription;
   const subscription = subscriptionValue !== null && typeof subscriptionValue === "object" && !Array.isArray(subscriptionValue) ? subscriptionValue : null;
@@ -102,23 +260,11 @@ export default function ConnectionRuleEditor({ document, endpoints, interfaces, 
       detail: id.startsWith("interface:") ? tr("Interface not currently observed") : tr("The configured server or output is unavailable"),
       unavailable: !id.startsWith("interface:") });
   }
-  const usedIds = new Set(["proxy", ...rules.map(outputId)]);
-  const usedExits = exits.filter((exit) => usedIds.has(exit.id));
   const optionLabel = (exit: Exit) => {
     const kind = exit.id === "proxy" ? tr("Connection") : exit.id.startsWith("node:") ? tr("Subscription server") : exit.id.startsWith("interface:") ? tr("Interface") : null;
     return kind ? `${kind}: ${exit.label}` : exit.label;
   };
   const availableKinds = xray ? [["routing", "Site or network"]] : mihomo ? [] : [["routes", "IP network"]];
-  const pointFor = (id: string, index: number, output = false): Point => positions[id] ?? { x: output ? Math.max(520, viewportWidth - 272) : 16, y: 48 + index * (output ? 88 : 144) };
-  const wires: Record<string, Wire> = {};
-  rules.forEach((rule, index) => {
-    const outputIndex = usedExits.findIndex((exit) => exit.id === outputId(rule));
-    if (outputIndex < 0) return;
-    const from = pointFor(`condition:${rule.path}`, index);
-    const to = pointFor(`output:${outputId(rule)}`, outputIndex, true);
-    wires[rule.path] = { x1: from.x + CONDITION_SIZE.width, y1: from.y + CONDITION_SIZE.height / 2,
-      x2: to.x, y2: to.y + OUTPUT_SIZE.height / 2 };
-  });
   const updateField = (rule: Rule, key: string, value: JsonValue) => onChange(setDocumentValue(document, `${rule.path}/${key}`, value));
   const canRewire = (rule: Rule) => xray && rule.key === "routing";
   const choicesFor = (_rule: Rule) => exits;
@@ -159,40 +305,11 @@ export default function ConnectionRuleEditor({ document, endpoints, interfaces, 
       onChange(setDocumentValue(document, "/profile/routes", next)); onSelect(`/profile/routes/${rule.index + offset}`); return;
     }
     onChange(moveRoutingRule(document, selectedLayer, rule.index, offset));
-    onSelect(`${rule.path.replace(/\/\d+$/, `/${rule.index + offset}`)}`); setPositions({});
+    onSelect(rule.path.replace(/\/\d+$/, `/${rule.index + offset}`)); resetCanvas();
   };
-  useLayoutEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport) return;
-    const resize = () => setViewportWidth(viewport.clientWidth);
-    resize();
-    const observer = new ResizeObserver(resize); observer.observe(viewport);
-    return () => observer.disconnect();
-  }, []);
-  const beginDrag = (event: React.PointerEvent<HTMLElement>, kind: Drag["kind"], id: string, point: Point) => {
-    if (disabled || !event.isPrimary || event.button !== 0) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    setDrag({ kind, id, pointerId: event.pointerId, x: event.clientX, y: event.clientY, start: point,
-      scroll: { x: viewportRef.current?.scrollLeft ?? 0, y: viewportRef.current?.scrollTop ?? 0 } });
-  };
-  const pointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    if (drag.kind === "wire") {
-      const hit = globalThis.document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-output-id]");
-      const rule = rules.find((item) => item.path === drag.id);
-      if (rule && hit?.dataset.outputId) convertExit(rule, hit.dataset.outputId);
-    }
-    setDrag(null);
-  };
-  const moveWithKeyboard = (event: React.KeyboardEvent<HTMLElement>, id: string, point: Point) => {
-    const delta = ({ ArrowLeft: [-20, 0], ArrowRight: [20, 0], ArrowUp: [0, -20], ArrowDown: [0, 20] } as Record<string, number[]>)[event.key];
-    if (disabled || !event.altKey || !delta) return;
-    event.preventDefault(); setPositions((current) => ({ ...current, [id]: { x: Math.max(16, point.x + delta[0]), y: Math.max(48, point.y + delta[1]) } }));
-  };
-  const extent = Object.values(positions).reduce((size, point) => ({ x: Math.max(size.x, point.x + 312), y: Math.max(size.y, point.y + 160) }), { x: Math.max(800, viewportWidth), y: Math.max(360, rules.length * 144 + 64, usedExits.length * 88 + 64) });
   const selectedText = selected && selectorDraft?.path === selected.path && selectorDraft.encoded === JSON.stringify(selected.value[selectorKey(selected)]) ? selectorDraft.text : selected ? selector(selected) : "";
   return <section className="connection-rule-editor">
-    <header><div><h2>{tr("Connection rules")}</h2><p>{tr(xray ? "User rules run before Base, in the listed order. Moving cards only changes the layout." : "IP routes use kernel prefix and metric precedence, not card order.")}</p></div>
+    <header><div><h2>{tr("Connection rules")}</h2><p>{tr(!xray ? "IP routes use kernel prefix and metric precedence, not card order." : view === "graph" ? "User rules run before Base, in the listed order. Moving cards only changes the layout." : "User rules run before Base, in the listed order.")}</p></div>
       <button type="button" className="btn-sm" disabled={disabled || !availableKinds.length} onClick={() => setAdding((value) => !value)}>{tr("Add rule")}</button></header>
     {mihomo && <p className="runtime-notice">{tr("Mihomo routing remains in its native configuration; Xray rules are not added here.")}</p>}
     {xray && <p className="runtime-notice">{tr("IP selectors use IPOnDemand. Required User IP checks fail closed when DNS is unavailable. Proxy overrides and explicit server rules protect application DNS through the proxy, even when resolver settings request direct.")}</p>}
@@ -203,36 +320,9 @@ export default function ConnectionRuleEditor({ document, endpoints, interfaces, 
       {draftKind === "routing" && <label>{tr("Output")}<select disabled={disabled} value={draftExit} onChange={(event) => setDraftExit(event.target.value)}>{exits.map((exit) => <option key={exit.id} value={exit.id} disabled={exit.unavailable}>{optionLabel(exit)}</option>)}</select></label>}
       <button type="button" className="btn-sm" disabled={disabled || !draftSelector.trim()} onClick={addRule}>{tr("Create rule")}</button>
     </div>}
-    <div className={`connection-rule-workspace${selected ? " with-inspector" : ""}`}>
-    <div className="connection-rule-viewport" ref={viewportRef}><div className="connection-rule-canvas" ref={canvasRef} style={{ width: extent.x, height: extent.y }}
-      onPointerMove={(event) => {
-        if (!drag || drag.pointerId !== event.pointerId) return;
-        if (drag.kind === "card") setPositions((current) => ({ ...current, [drag.id]: {
-          x: Math.max(16, drag.start.x + event.clientX - drag.x + (viewportRef.current?.scrollLeft ?? 0) - drag.scroll.x),
-          y: Math.max(48, drag.start.y + event.clientY - drag.y + (viewportRef.current?.scrollTop ?? 0) - drag.scroll.y),
-        } })); else setDrag({ ...drag, x: event.clientX, y: event.clientY });
-      }} onPointerUp={pointerUp} onPointerCancel={() => setDrag(null)} onLostPointerCapture={() => setDrag(null)}>
-      <div className="connection-rule-lane-label condition-label">{tr("Conditions")}</div><div className="connection-rule-lane-label output-label">{tr("Outputs")}</div>
-      <svg className="connection-rule-wires" aria-hidden="true">{Object.entries(wires).map(([path, line]) => <line key={path} className={path === selectedPath ? "selected" : undefined} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2}/>)}
-        {drag?.kind === "wire" && wires[drag.id] && canvasRef.current && <line className="connection-rule-wiring" x1={wires[drag.id].x1} y1={wires[drag.id].y1} x2={drag.x - canvasRef.current.getBoundingClientRect().left} y2={drag.y - canvasRef.current.getBoundingClientRect().top}/>}</svg>
-      {rules.map((rule, index) => {
-        const id = `condition:${rule.path}`; const point = pointFor(id, index);
-        return <article key={rule.path} className={`connection-rule-card${selected?.path === rule.path ? " selected" : ""}`} style={{ left: point.x, top: point.y, ...CONDITION_SIZE }} data-condition-path={rule.path} tabIndex={0}
-          onClick={() => onSelect(rule.path)} onPointerDown={(event) => { if ((event.target as HTMLElement).closest("button")) return; beginDrag(event, "card", id, point); onSelect(rule.path); }}
-          onKeyDown={(event) => { moveWithKeyboard(event, id, point); if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelect(rule.path); } }}>
-          <strong title={selector(rule)}>{selector(rule) || tr("Empty condition")}</strong><small>{tr(rule.kind)} · {rule.index + 1}</small>
-          {rule.key === "routes" && <small>{tr("Metric {metric}", { metric: Number(rule.value.metric ?? 0) })}</small>}
-          <button type="button" className="connection-rule-wire" data-condition-port={rule.path} disabled={disabled || !canRewire(rule)} aria-label={tr("Drag to rewire output")} onPointerDown={(event) => { if (canRewire(rule)) beginDrag(event, "wire", rule.path, point); }}/>
-        </article>;
-      })}
-      {usedExits.map((exit, index) => {
-        const id = `output:${exit.id}`; const point = pointFor(id, index, true);
-        return <article key={exit.id} className={`connection-rule-output${exit.unavailable ? " unavailable" : ""}`} data-output-id={exit.id} style={{ left: point.x, top: point.y, ...OUTPUT_SIZE }} tabIndex={0}
-          onPointerDown={(event) => beginDrag(event, "card", id, point)} onKeyDown={(event) => moveWithKeyboard(event, id, point)}>
-          <strong>{exit.label}</strong>{exit.detail && <small>{exit.detail}</small>}
-        </article>;
-      })}
-    </div></div>
+    <div className={`connection-rule-workspace${view === "list" ? " is-list" : ""}${selected ? " with-inspector" : ""}`}>
+    {view === "list" ? <RuleList rules={rules} exits={exits} selectedPath={selectedPath} onSelect={onSelect} xray={xray} />
+      : <RuleCanvas revision={canvasRevision} rules={rules} exits={exits} selectedPath={selectedPath} onSelect={onSelect} disabled={disabled} canRewire={canRewire} convertExit={convertExit} />}
     <p className="connection-rule-default">{tr("Default remainder")}: {remainder(document)}</p>
     {selected && <div className="connection-rule-inspector"><h3>{tr(selected.kind)}</h3>
       <label>{tr("Selector")}<textarea disabled={disabled} value={selectedText} onChange={(event) => {
@@ -248,10 +338,10 @@ export default function ConnectionRuleEditor({ document, endpoints, interfaces, 
           const next = changeRoutingRuleLayer(document, selectedLayer, selected.index, destination);
           const nextRouting = next.profile.routing;
           const nextRows = nextRouting !== null && typeof nextRouting === "object" && !Array.isArray(nextRouting) ? nextRouting[destination] : null;
-          onChange(next); onSelect(`/profile/routing/${destination}/${Array.isArray(nextRows) ? nextRows.length - 1 : 0}`); setPositions({});
+          onChange(next); onSelect(`/profile/routing/${destination}/${Array.isArray(nextRows) ? nextRows.length - 1 : 0}`); resetCanvas();
         }}><option value="user">{tr("User layer")}</option><option value="base">{tr("Base layer")}</option></select></label>}
         {selected.key !== "routes" && <><button type="button" className="btn-sm" disabled={disabled || selected.index === 0} onClick={() => reorder(selected, -1)}>{tr("Move up")}</button><button type="button" className="btn-sm" disabled={disabled || selected.index + 1 >= selectedListLength} onClick={() => reorder(selected, 1)}>{tr("Move down")}</button></>}
-        <button type="button" className="btn-sm" disabled={disabled} onClick={() => { onChange(removeDocumentValue(document, selected.path)); onSelect(""); setPositions({}); }}>{tr("Remove rule")}</button>
+        <button type="button" className="btn-sm" disabled={disabled} onClick={() => { onChange(removeDocumentValue(document, selected.path)); onSelect(""); resetCanvas(); }}>{tr("Remove rule")}</button>
       </div>
     </div>}
     </div>

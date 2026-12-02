@@ -5,9 +5,10 @@ import type { ProfileEditorSession } from "../../profileEditing";
 import Skeleton from "../ui/Skeleton";
 import ConnectionRuleEditor from "./ConnectionRuleEditor";
 import { tr, useLanguage } from "../../i18n";
-import { buildProfileGraph, documentDiff, parseProfileDocument, type DocumentIssue, type ProfileDocument } from "../../profileDocument";
+import { documentDiff, parseProfileDocument, validateEndpointReferences, type DocumentIssue, type ProfileDocument } from "../../profileDocument";
 import { locateDocumentPointer } from "../../profileDocumentLocation";
 import type { NetworkInterface, SubscriptionEndpointInfo, TunnelStatus } from "../../types";
+import { getRuleEditorView, setRuleEditorView, type RuleEditorView } from "../../prefs";
 import "./ProfileDocumentEditor.css";
 
 interface EditorSnapshot {
@@ -36,7 +37,13 @@ export default function ProfileDocumentEditor({ profileId, status, interfaces, o
   useLanguage();
   const [snapshot, setSnapshot] = useState<EditorSnapshot | null>(null);
   const [draft, setDraft] = useState<{ text: string; lastValid: ProfileDocument } | null>(null);
-  const [mode, setMode] = useState<"graph" | "json" | "split">("graph");
+  const [mode, setMode] = useState<"rules" | "json" | "split">("rules");
+  const [ruleView, setRuleView] = useState(getRuleEditorView);
+  const showRules = (view: RuleEditorView) => {
+    setRuleView(view);
+    setRuleEditorView(view);
+    setMode("rules");
+  };
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ text: string; revision: string; result: EditorPreview } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -50,11 +57,11 @@ export default function ProfileDocumentEditor({ profileId, status, interfaces, o
   const pendingTextJump = useRef(false);
   const text = draft?.text ?? "";
   const parsed = useMemo(() => parseProfileDocument(text), [text]);
-  const graph = useMemo(() => draft && snapshot ? buildProfileGraph(draft.lastValid, snapshot.endpoints) : null, [draft, snapshot]);
+  const referenceIssues = useMemo(() => draft && snapshot ? validateEndpointReferences(draft.lastValid, snapshot.endpoints) : [], [draft, snapshot]);
   const dirty = Boolean(snapshot && text !== JSON.stringify(snapshot.document, null, 2));
   const currentPreview = preview?.text === text && preview.revision === snapshot?.revision ? preview.result : null;
   const issues = [...new Map(
-    [...parsed.issues, ...(graph?.issues ?? []), ...(currentPreview?.issues ?? [])]
+    [...parsed.issues, ...referenceIssues, ...(currentPreview?.issues ?? [])]
       .map((issue) => [JSON.stringify([issue.path, issue.severity, issue.message]), issue] as const),
   ).values()];
   const hasErrors = issues.some((issue) => issue.severity === "error");
@@ -84,7 +91,7 @@ export default function ProfileDocumentEditor({ profileId, status, interfaces, o
   }, [profileId, reload]);
 
   useEffect(() => {
-    if (!pendingTextJump.current || !selectedPath || mode === "graph" || !draft) return;
+    if (!pendingTextJump.current || !selectedPath || mode === "rules" || !draft) return;
     const range = locateDocumentPointer(draft.text, selectedPath);
     if (range && textInput.current) {
       textInput.current.focus();
@@ -103,7 +110,7 @@ export default function ProfileDocumentEditor({ profileId, status, interfaces, o
   const selectTextPath = (path: string) => {
     pendingTextJump.current = true;
     setSelectedPath(path);
-    if (mode === "graph") setMode("split");
+    if (mode === "rules") setMode("split");
     const range = locateDocumentPointer(text, path);
     if (range && textInput.current) {
       textInput.current.focus();
@@ -159,14 +166,17 @@ export default function ProfileDocumentEditor({ profileId, status, interfaces, o
   return <section className="profile-document-session" aria-label={tr("Connection configuration")}>
     <header className="profile-editor-toolbar"><h3>{tr("Connection configuration")}</h3><div className="profile-editor-session-actions">
     <span className="profile-editor-footer-note">{busy ? tr("Working…") : tr("Saving never reconnects the tunnel.")}</span>
-    <button type="button" disabled={busy || !parsed.document || (graph?.issues.some((issue) => issue.severity === "error") ?? true)} onClick={() => { void validate(); }}>{tr("Check draft")}</button>
+    <button type="button" disabled={busy || !parsed.document || referenceIssues.some((issue) => issue.severity === "error")} onClick={() => { void validate(); }}>{tr("Check draft")}</button>
     <button type="button" className="btn-primary" disabled={busy || !dirty || !currentPreview?.valid || hasErrors} onClick={() => { void save(); }}>{tr("Save profile")}</button>
     </div></header>
     {error && <div className="save-notice" role="alert">{error}{!snapshot && <button type="button" onClick={() => setReload((value) => value + 1)}>{tr("Retry")}</button>}</div>}
     {!snapshot || !draft ? !error && <Skeleton height="320px" /> : <div className="profile-document-editor">
       <div className="profile-editor-toolbar">
-        <div className="segmented" aria-label={tr("Editor view")}>
-          {([ ["graph", "Rules"], ["json", "JSON"], ["split", "Rules and JSON"] ] as const).map(([value, label]) => <button key={value} type="button" className="btn-sm" aria-pressed={mode === value} onClick={() => setMode(value)}>{tr(label)}</button>)}
+        <div className="segmented" role="group" aria-label={tr("Editor view")}>
+          <button type="button" className="btn-sm" aria-pressed={mode === "rules" && ruleView === "list"} onClick={() => showRules("list")}>{tr("List")}</button>
+          <button type="button" className="btn-sm" aria-pressed={mode === "rules" && ruleView === "graph"} onClick={() => showRules("graph")}>{tr("Diagram")}</button>
+          <button type="button" className="btn-sm" aria-pressed={mode === "json"} onClick={() => setMode("json")}>{tr("JSON")}</button>
+          <button type="button" className="btn-sm" aria-pressed={mode === "split"} onClick={() => setMode("split")}>{tr("Rules and JSON")}</button>
         </div>
         <button type="button" className="btn-sm" disabled={busy} onClick={async () => {
           if (!dirty || await confirm(tr("Discard unsaved profile changes?"), { kind: "warning" })) setReload((value) => value + 1);
@@ -177,21 +187,21 @@ export default function ProfileDocumentEditor({ profileId, status, interfaces, o
         <div><dt>{tr("Saved revision")}</dt><dd><code>{snapshot.revision.slice(0, 12)}</code></dd></div>
         <div><dt>{tr("Running revision")}</dt><dd>{isRunning ? appliedRevision ? <code>{appliedRevision.slice(0, 12)}</code> : tr("Unknown — reconnect to apply the saved profile") : tr("Not running")}</dd></div>
       </dl>
-      <p className="row-hint">{tr("Rules and JSON edit the same connection. Moving blocks does not change routing priority.")}</p>
-      {!parsed.document && <div className="save-notice" role="alert">{tr("Invalid JSON: the graph shows the last valid draft and cannot be edited or saved.")}</div>}
+      <p className="row-hint">{tr("Rules and JSON edit the same connection.")}</p>
+      {!parsed.document && <div className="save-notice" role="alert">{tr("Invalid JSON: rules show the last valid draft and cannot be edited or saved.")}</div>}
       {issues.length > 0 && <section className="profile-editor-issues" aria-label={tr("Validation issues")}>
         {issues.map((issue, index) => <div key={`${issue.path}-${index}`} className={issue.severity === "error" ? "save-notice" : "runtime-notice"} role={issue.severity === "error" ? "alert" : undefined}>
           <button type="button" className="btn-ghost btn-sm mono" onClick={() => selectTextPath(issue.path)}>{issue.path || "/"}</button><span>{tr(issue.message)}</span>
         </div>)}
       </section>}
       <div className={`profile-editor-workspace profile-editor-${mode}`}>
-        <div className="profile-editor-graph" hidden={mode === "json"}><ConnectionRuleEditor document={draft.lastValid} endpoints={snapshot.endpoints} interfaces={interfaces} selectedPath={selectedPath} onSelect={setSelectedPath} onChange={(document) => updateText(JSON.stringify(document, null, 2))} disabled={busy || !parsed.document} /></div>
-        {mode !== "graph" && <section className="profile-editor-source">
+        {mode !== "json" && <ConnectionRuleEditor view={ruleView} document={draft.lastValid} endpoints={snapshot.endpoints} interfaces={interfaces} selectedPath={selectedPath} onSelect={setSelectedPath} onChange={(document) => updateText(JSON.stringify(document, null, 2))} disabled={busy || !parsed.document} />}
+        {mode !== "rules" && <section className="profile-editor-source">
           <div className="profile-editor-source-head"><label htmlFor="profile-document-json">{tr("Profile JSON")}</label>{selectedPath && <code>{selectedPath}</code>}</div>
           <textarea ref={textInput} id="profile-document-json" aria-label={tr("Profile JSON")} spellCheck={false} value={text} disabled={busy} onChange={(event) => updateText(event.target.value)} />
         </section>}
       </div>
-      {selectedPath && mode === "graph" && <button type="button" className="btn-sm" onClick={() => selectTextPath(selectedPath)}>{tr("Show selected rule in JSON")}</button>}
+      {selectedPath && mode === "rules" && <button type="button" className="btn-sm" onClick={() => selectTextPath(selectedPath)}>{tr("Show selected rule in JSON")}</button>}
       {currentPreview && <div className="runtime-notice" role="status">{currentPreview.valid ? currentPreview.daemonValidated ? tr("The daemon accepted the generated configuration.") : draft.lastValid.profile.backend === "mihomo" ? tr("Local profile validation passed; privileged validation was not performed.") : tr("Local profile validation passed. Privileged Xray validation was not performed for this backend.") : tr("The draft was rejected. Nothing was saved or reconnected.")}</div>}
       <details className="profile-editor-diff"><summary>{tr("Changed JSON paths")} ({(currentPreview?.changedPaths ?? documentDiff(snapshot.document, draft.lastValid)).length})</summary>
         <ul>{(currentPreview?.changedPaths ?? documentDiff(snapshot.document, draft.lastValid)).map((path) => <li key={path}><button type="button" className="btn-ghost btn-sm mono" onClick={() => selectTextPath(path)}>{path}</button></li>)}</ul>

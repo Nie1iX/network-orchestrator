@@ -1,5 +1,5 @@
 //! Linux provider and enrollment operations shared by CLI and GUI adapters.
-use crate::linux_engine::LinuxEngine;
+use crate::linux_engine::{local_proxy, LinuxEngine};
 use net_manager_core::config_vault::ConfigVault;
 use net_manager_core::daemon_protocol::*;
 use net_manager_core::models::{Profile, TunnelBackend};
@@ -82,6 +82,9 @@ pub fn netbird_down(root: &Path) -> Result<Value, String> {
 }
 
 fn build_definition(vault: &ConfigVault, profile: &Profile) -> Result<AlwaysOnDefinition, String> {
+    if local_proxy(profile) {
+        return Err("Always-on requires a TUN profile, not a local proxy".into());
+    }
     let routes = profile.effective_routes();
     net_manager_core::models::validate_secondary(
         profile.tunnel_role,
@@ -172,9 +175,11 @@ fn build_definition(vault: &ConfigVault, profile: &Profile) -> Result<AlwaysOnDe
                 routes,
             }))
         }
-        TunnelBackend::OpenVpn | TunnelBackend::Xray | TunnelBackend::Mihomo => {
-            Err("always-on supports only WireGuard and static routes".into())
-        }
+        TunnelBackend::Xray => LinuxEngine::xray_params(vault, profile)
+            .map(|(params, _)| AlwaysOnDefinition::XrayTun(Box::new(params))),
+        TunnelBackend::Mihomo => crate::linux::prepare_linux_mihomo_params(vault, profile)
+            .map(AlwaysOnDefinition::MihomoTun),
+        TunnelBackend::OpenVpn => Err("Always-on does not support OpenVPN".into()),
     }
 }
 
@@ -210,10 +215,7 @@ pub fn always_on_resume(engine: &LinuxEngine) -> Result<AlwaysOnResumeResult, St
 }
 
 pub fn ensure_not_enrolled(engine: &LinuxEngine, profile: &Profile) -> Result<(), String> {
-    if matches!(
-        profile.backend,
-        TunnelBackend::OpenVpn | TunnelBackend::Xray | TunnelBackend::Mihomo
-    ) {
+    if profile.backend == TunnelBackend::OpenVpn || local_proxy(profile) {
         return Ok(());
     }
     if always_on_list(engine)?
@@ -252,7 +254,9 @@ pub fn condition_remove(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use net_manager_core::models::{PolicyRoute, TunnelRole};
+    use net_manager_core::models::{
+        MihomoMode, MihomoProfileOptions, PolicyRoute, TunnelRole, XrayMode,
+    };
     use std::os::unix::fs::{symlink, PermissionsExt};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -270,19 +274,37 @@ mod tests {
     }
 
     #[test]
-    fn enrollment_rejects_unsupported_backends_and_unstable_static_interfaces() {
+    fn enrollment_rejects_proxies_openvpn_and_unstable_static_interfaces() {
         let (root, vault) = fixture();
-        for backend in [
-            TunnelBackend::OpenVpn,
-            TunnelBackend::Xray,
-            TunnelBackend::Mihomo,
+        for (profile, message) in [
+            (
+                Profile {
+                    backend: TunnelBackend::OpenVpn,
+                    ..Profile::default()
+                },
+                "Always-on does not support OpenVPN",
+            ),
+            (
+                Profile {
+                    backend: TunnelBackend::Xray,
+                    xray_mode: XrayMode::Socks,
+                    ..Profile::default()
+                },
+                "Always-on requires a TUN profile, not a local proxy",
+            ),
+            (
+                Profile {
+                    backend: TunnelBackend::Mihomo,
+                    mihomo: Some(MihomoProfileOptions {
+                        mode: MihomoMode::Proxy,
+                        ..MihomoProfileOptions::default()
+                    }),
+                    ..Profile::default()
+                },
+                "Always-on requires a TUN profile, not a local proxy",
+            ),
         ] {
-            let profile = Profile {
-                id: "test".into(),
-                backend,
-                ..Profile::default()
-            };
-            assert!(build_definition(&vault, &profile).is_err());
+            assert_eq!(build_definition(&vault, &profile).unwrap_err(), message);
         }
         for interface_name in ["", "interface-too-long", "eth0;id", "../eth0"] {
             let profile = Profile {

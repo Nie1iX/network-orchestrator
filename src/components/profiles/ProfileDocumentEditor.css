@@ -26,4 +26,3 @@
 @media (max-width: 1100px) { .profile-editor-split { grid-template-columns: minmax(0, 1fr); } .profile-editor-source textarea { min-height: 260px; } }
 @media (max-width: 600px) { .profile-editor-revisions { gap: var(--sp-2); flex-direction: column; } .profile-editor-footer-note { width: 100%; } }
 .profile-document-entry { align-self: flex-start; }
-.profile-editor-graph { min-width: 0; }

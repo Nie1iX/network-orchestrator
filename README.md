@@ -518,6 +518,15 @@ available; `netorch --json` emits machine-readable results. Use
 | Backend settings | `backend list`, `backend path set/reset`, `backend xray offer/install/cancel/remove` |
 | Saved combinations | `sets list/get/put/delete/import/capture/apply/down` |
 
+Use `netorch always-on set PROFILE` to start a WireGuard, static-route,
+Xray TUN or Mihomo TUN profile at boot, without signing in or running the GUI.
+Enrollment saves a snapshot (including any config secrets) in root-only daemon
+storage, limited to 8 MiB total per user. Subscription refreshes do not change
+that snapshot. To use a changed configuration, remove the enrollment and enroll
+again. Use `netorch always-on remove xray-tun PROFILE_ID` or
+`netorch always-on remove mihomo-tun PROFILE_ID` to remove the enrollment and
+disconnect the tunnel.
+
 `profile edit PROFILE --file FILE` is a partial atomic update: omitted
 subscription identities, pins, checks, proxy exits and other settings survive.
 `subscription import` accepts separate private URL/HWID files and an optional
@@ -618,9 +627,7 @@ Produces an unsigned release-mode NSIS installer under `target/release/bundle/ns
   Desktop acceptance is pending (see
   `docs/plans/2026-09-22-02-ubuntu-completion-spec.md`). Linux system proxy is
   outside the plan.
-- Pre-login always-on currently supports WireGuard and static routes. OpenVPN
-  and Xray profiles can auto-connect when the user launches the app, but cannot
-  be enrolled for pre-login daemon replay yet.
+- Pre-login always-on does not cover OpenVPN or local Xray and Mihomo proxies.
 - No process-based routing, no VPN chaining, and no custom TUN. Generated Xray configurations expose a local SOCKS5 inbound; imported Xray JSON may define other inbounds.
 - The release-candidate gate is incomplete: real-backend VM E2E, desktop tray
   interaction and a secret scan remain pending. Docker package smoke and daemon

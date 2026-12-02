@@ -34,6 +34,32 @@ export function useProfileListMode(): ProfileListMode {
   return mode;
 }
 
+export type RuleEditorView = "graph" | "list";
+export type RuleListOrder = "priority" | "output";
+
+const RULE_VIEW_KEY = "netmanager.rules.view";
+const RULE_ORDER_KEY = "netmanager.rules.order";
+
+export function getRuleEditorView(): RuleEditorView {
+  try { return localStorage.getItem(RULE_VIEW_KEY) === "list" ? "list" : "graph"; }
+  catch { return "graph"; }
+}
+
+export function setRuleEditorView(view: RuleEditorView): void {
+  try { localStorage.setItem(RULE_VIEW_KEY, view); }
+  catch { /* Current-session selection still works. */ }
+}
+
+export function getRuleListOrder(): RuleListOrder {
+  try { return localStorage.getItem(RULE_ORDER_KEY) === "output" ? "output" : "priority"; }
+  catch { return "priority"; }
+}
+
+export function setRuleListOrder(order: RuleListOrder): void {
+  try { localStorage.setItem(RULE_ORDER_KEY, order); }
+  catch { /* Current-session selection still works. */ }
+}
+
 const ROUTES_HIDE_IPV6_KEY = "netmanager.routes.hideIpv6";
 const ROUTES_INCLUDE_STOPPED_KEY = "netmanager.routes.includeStopped";
 

@@ -2360,14 +2360,7 @@ async fn collect_recovery(
     let protected: Vec<_> = enrollment
         .profiles
         .iter()
-        .map(|profile| match profile.kind {
-            net_manager_core::daemon_protocol::AlwaysOnKind::WireGuard => {
-                format!("wg:{}", profile.profile_id)
-            }
-            net_manager_core::daemon_protocol::AlwaysOnKind::StaticRoutes => {
-                profile.profile_id.clone()
-            }
-        })
+        .map(|profile| profile.kind.owner(&profile.profile_id))
         .collect();
     let leftovers = leftover_owners(&owned.owners, &profiles, &statuses, &routes, &protected);
     let mut issues: Vec<_> = leftovers

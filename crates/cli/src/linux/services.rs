@@ -76,6 +76,8 @@ pub enum EnrollmentKind {
     WireGuard,
     #[value(name = "static-routes", alias = "staticRoutes", alias = "static")]
     StaticRoutes,
+    XrayTun,
+    MihomoTun,
 }
 
 #[derive(Subcommand)]
@@ -193,6 +195,8 @@ pub fn run_always_on(ctx: &Ctx, command: AlwaysOnCommand) -> Result<Output, Stri
             match kind {
                 EnrollmentKind::WireGuard => AlwaysOnKind::WireGuard,
                 EnrollmentKind::StaticRoutes => AlwaysOnKind::StaticRoutes,
+                EnrollmentKind::XrayTun => AlwaysOnKind::XrayTun,
+                EnrollmentKind::MihomoTun => AlwaysOnKind::MihomoTun,
             },
             &profile_id,
         )?),
