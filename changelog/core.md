@@ -10,6 +10,8 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-05
+
 ### Fixed
 
 - Refresh Xray TUN subscriptions even when another saved profile uses the same
