@@ -3,8 +3,8 @@
 
 use net_manager_core::config_vault::ConfigVault;
 use net_manager_core::daemon_protocol::{
-    encode_line, method, ErrorCode, HelloResult, RequestFrame, ResponseFrame, PROTOCOL_VERSION,
-    SOCKET_ENV,
+    encode_line, method, AlwaysOnKind, AlwaysOnListResult, ErrorCode, HelloResult, RequestFrame,
+    ResponseFrame, PROTOCOL_VERSION, SOCKET_ENV,
 };
 use net_manager_core::models::{
     NamedProxyExit, Profile, ProxyTarget, RoutingPolicy, RoutingRule, RoutingTarget, ServiceCheck,
@@ -108,6 +108,20 @@ impl Sandbox {
                                 "ipv4Covered": false,
                                 "ipv6Covered": false,
                             }),
+                        ),
+                        method::ALWAYS_ON_LIST => ResponseFrame::ok(
+                            request.id,
+                            serde_json::to_value(AlwaysOnListResult {
+                                profiles: Vec::new(),
+                                paused: false,
+                                supported_kinds: vec![
+                                    AlwaysOnKind::WireGuard,
+                                    AlwaysOnKind::StaticRoutes,
+                                    AlwaysOnKind::XrayTun,
+                                    AlwaysOnKind::MihomoTun,
+                                ],
+                            })
+                            .unwrap(),
                         ),
                         _ => ResponseFrame::error(
                             request.id,

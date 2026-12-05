@@ -780,7 +780,10 @@ mod tests {
     }
 
     /// A three-server subscription profile (`sub1`) running as Xray TUN.
-    fn subscription_setup(daemon: FakeDaemon) -> (tempfile::TempDir, Ctx, Arc<FakeDaemon>) {
+    fn subscription_setup(mut daemon: FakeDaemon) -> (tempfile::TempDir, Ctx, Arc<FakeDaemon>) {
+        daemon.replies.entry(method::ALWAYS_ON_LIST).or_insert_with(
+            || json!({"profiles": [], "paused": false, "supportedKinds": ["xrayTun"]}),
+        );
         let (dir, ctx, daemon) = setup(daemon);
         let body = "vless://id1@a.test:443?security=tls#Alpha%20DE\n\
                     vless://id2@b.test:443?security=tls#Beta%20NL\n\
