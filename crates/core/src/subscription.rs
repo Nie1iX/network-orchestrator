@@ -1612,14 +1612,20 @@ pub fn refresh_body(
         .as_ref()
         .ok_or_else(|| invalid("Profile is not a subscription"))?
         .active_index;
-    let used = profile_listener_ports(&document.profiles, id);
+    // TUN replaces the generated proxy listeners instead of binding their ports.
+    let tun = profile.xray_mode == XrayMode::Tun;
+    let used = if tun {
+        Default::default()
+    } else {
+        profile_listener_ports(&document.profiles, id)
+    };
     let (socks, http) = select_generated_ports(
         profile.xray_socks_port,
         profile.xray_http_port,
         &used,
         |port| {
-            preserve_selected
-                && (profile.xray_socks_port == Some(port) || profile.xray_http_port == Some(port))
+            tun || (preserve_selected
+                && (profile.xray_socks_port == Some(port) || profile.xray_http_port == Some(port)))
                 || available(port)
         },
     )?;
@@ -2751,6 +2757,53 @@ mod tests {
         let profile = store.load().unwrap().profiles.remove(0);
         assert_eq!(profile.name, "My VPN");
         assert_eq!(profile.subscription.unwrap().active_index, 2);
+    }
+
+    #[test]
+    fn refresh_allows_shared_saved_listener_ports_only_for_tun() {
+        for mode in [XrayMode::Tun, XrayMode::Socks] {
+            let dir = tempfile::tempdir().unwrap();
+            let (vault, store) = import_panel(dir.path(), &["NL", "DE"]);
+            let mut profile = store.load().unwrap().profiles.remove(0);
+            profile.xray_mode = mode;
+            store.upsert(profile.clone()).unwrap();
+            store
+                .upsert(Profile {
+                    id: "other".into(),
+                    name: "Other VPN".into(),
+                    xray_mode: XrayMode::Tun,
+                    subscription: None,
+                    ..profile.clone()
+                })
+                .unwrap();
+
+            let result = refresh_body(
+                &vault,
+                &store,
+                "panel",
+                &panel_body(&["DE", "NL", "FI"]),
+                ResponseMeta::default(),
+                true,
+                |_| false,
+            );
+            let saved = subscription_profile(&store, "panel").unwrap();
+            assert_eq!(saved.xray_socks_port, profile.xray_socks_port);
+            assert_eq!(saved.xray_http_port, profile.xray_http_port);
+            assert_eq!(saved.xray_mode, mode);
+            if mode == XrayMode::Tun {
+                assert_eq!(result.unwrap().endpoint_count, 3);
+                let endpoints = list_endpoints(&vault, &store, "panel").unwrap();
+                assert_eq!(endpoints[1].name, "NL");
+                assert!(endpoints[1].active);
+                assert_eq!(endpoints[2].name, "FI");
+            } else {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "SOCKS5 port is unavailable"
+                );
+                assert_eq!(saved.config_path, profile.config_path);
+            }
+        }
     }
 
     #[test]

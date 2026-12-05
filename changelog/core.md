@@ -10,6 +10,11 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+### Fixed
+
+- Refresh Xray TUN subscriptions even when another saved profile uses the same
+  SOCKS5 or HTTP port.
+
 ## [0.20.0] - 2026-11-18
 
 ### Added
