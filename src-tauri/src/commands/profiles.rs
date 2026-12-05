@@ -4294,7 +4294,8 @@ mod tests {
     #[test]
     fn shared_profile_guards_reject_active_states_without_unrelated_enrollment_reads() {
         use net_manager_core::daemon_protocol::{
-            method, AlwaysOnKind, AlwaysOnListResult, HelloResult, PROTOCOL_VERSION,
+            method, AlwaysOnKind, AlwaysOnListResult, AlwaysOnProfileInfo, HelloResult,
+            PROTOCOL_VERSION,
         };
         use net_manager_core::helper_client::HelperError;
         use net_manager_engine::linux_engine::LinuxEngine;
@@ -4305,7 +4306,8 @@ mod tests {
         struct StatusFixture {
             method: &'static str,
             state: &'static str,
-            enrollable: bool,
+            kind: Option<AlwaysOnKind>,
+            enrolled: bool,
         }
         impl Privileged for StatusFixture {
             fn hello(&self) -> Result<HelloResult, HelperError> {
@@ -4320,14 +4322,27 @@ mod tests {
 
             fn call_raw(&self, method_name: &str, params: Value) -> Result<Value, HelperError> {
                 if method_name == method::ALWAYS_ON_LIST {
-                    assert!(
-                        self.enrollable && self.state == "stopped",
-                        "Active or non-enrollable connections must not depend on enrollment inventory"
-                    );
+                    let kind = self
+                        .kind
+                        .filter(|_| self.state == "stopped")
+                        .expect("Active or non-enrollable connections must not depend on enrollment inventory");
                     return Ok(serde_json::to_value(AlwaysOnListResult {
-                        profiles: Vec::new(),
+                        profiles: self
+                            .enrolled
+                            .then(|| AlwaysOnProfileInfo {
+                                kind,
+                                profile_id: "guard-profile".into(),
+                                enabled: true,
+                            })
+                            .into_iter()
+                            .collect(),
                         paused: false,
-                        supported_kinds: vec![AlwaysOnKind::WireGuard, AlwaysOnKind::StaticRoutes],
+                        supported_kinds: vec![
+                            AlwaysOnKind::WireGuard,
+                            AlwaysOnKind::StaticRoutes,
+                            AlwaysOnKind::XrayTun,
+                            AlwaysOnKind::MihomoTun,
+                        ],
                     })
                     .unwrap());
                 }
@@ -4353,28 +4368,42 @@ mod tests {
             }
         }
 
-        for (backend, status_method, states) in [
+        for (backend, status_method, kind, states) in [
             (
                 TunnelBackend::WireGuard,
                 method::WIREGUARD_STATUS,
+                Some(AlwaysOnKind::WireGuard),
                 ["running", "failed", "stopped"],
             ),
             (
                 TunnelBackend::OpenVpn,
                 method::OPENVPN_STATUS,
+                None,
                 ["connected", "reconnecting", "stopped"],
             ),
             (
                 TunnelBackend::Xray,
                 method::XRAY_STATUS,
+                Some(AlwaysOnKind::XrayTun),
+                ["running", "failed", "stopped"],
+            ),
+            (
+                TunnelBackend::Mihomo,
+                method::MIHOMO_STATUS,
+                Some(AlwaysOnKind::MihomoTun),
                 ["running", "failed", "stopped"],
             ),
         ] {
-            for state in states {
+            for (state, enrolled) in states
+                .into_iter()
+                .map(|state| (state, false))
+                .chain(kind.map(|_| ("stopped", true)))
+            {
                 let fixture = StatusFixture {
                     method: status_method,
                     state,
-                    enrollable: backend == TunnelBackend::WireGuard,
+                    kind,
+                    enrolled,
                 };
                 let service = ProfileService::new(
                     std::env::temp_dir().join("unused-profile-guard-root"),
@@ -4385,10 +4414,14 @@ mod tests {
                     name: "Guard fixture".into(),
                     backend,
                     xray_mode: XrayMode::Tun,
+                    mihomo: (backend == TunnelBackend::Mihomo).then(Default::default),
                     ..Profile::default()
                 };
                 let result = service.ensure_editable(&candidate);
-                if state == "stopped" {
+                if enrolled {
+                    let error = result.unwrap_err();
+                    assert!(error.contains("disable always-on"), "{error}");
+                } else if state == "stopped" {
                     result.unwrap();
                 } else {
                     let error = result.unwrap_err();
