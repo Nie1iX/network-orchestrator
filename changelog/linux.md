@@ -10,6 +10,10 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-05
+
+Core 0.20.1.
+
 ### Added
 
 - Edit routing rules as a list without loading the diagram. Group by priority or
