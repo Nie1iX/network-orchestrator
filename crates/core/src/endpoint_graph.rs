@@ -151,6 +151,62 @@ fn exact_scope(scope: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+fn remap_costs(
+    costs: &mut Value,
+    source: &[Value],
+    selected: &[usize],
+    scope: &str,
+) -> Result<(), &'static str> {
+    let costs = costs.as_array_mut().ok_or_else(bad)?;
+    if costs.is_empty() {
+        return Ok(());
+    }
+
+    let mut unmatched: Vec<_> = selected
+        .iter()
+        .map(|&i| (i, source[i]["tag"].as_str().expect("selected by tag")))
+        .collect();
+    let ascii_tags = unmatched.iter().all(|(_, tag)| tag.is_ascii());
+    let mut remapped = Vec::new();
+    for cost in costs.iter() {
+        let pattern = cost["match"].as_str().ok_or_else(bad)?;
+        let value = &cost["value"];
+        // Xray's implicit weights parse a number from the original match.
+        if !value
+            .as_f64()
+            .is_some_and(|v| (v as f32).is_finite() && (v as f32) > 0.0)
+        {
+            return Err(bad());
+        }
+        let regex = match cost.get("regexp") {
+            None | Some(Value::Bool(false)) => None,
+            Some(Value::Bool(true)) => Some(
+                regex::bytes::RegexBuilder::new(pattern)
+                    .unicode(!ascii_tags)
+                    .size_limit(1024 * 1024)
+                    .build()
+                    .map_err(|_| bad())?,
+            ),
+            _ => return Err(bad()),
+        };
+        // Xray uses the first nonempty match. Emit exact matches on scoped tags.
+        unmatched.retain(|(i, tag)| {
+            let matched = match &regex {
+                Some(regex) => regex.find(tag.as_bytes()).is_some_and(|m| !m.is_empty()),
+                None => !pattern.is_empty() && tag.contains(pattern),
+            };
+            if matched {
+                remapped.push(json!({
+                    "regexp": true, "match": format!("^src-{scope}-o-{i:04x}$"), "value": value,
+                }));
+            }
+            !matched
+        });
+    }
+    *costs = remapped;
+    Ok(())
+}
+
 pub(super) fn source_graph(base: &Value, scope: &str) -> Result<EndpointGraph, &'static str> {
     if base
         .get("observatory")
@@ -249,7 +305,6 @@ pub(super) fn source_graph(base: &Value, scope: &str) -> Result<EndpointGraph, &
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .ok_or_else(bad)?;
-                let mut matched = false;
                 for (i, outbound) in source.iter().enumerate() {
                     if outbound["tag"]
                         .as_str()
@@ -258,15 +313,15 @@ pub(super) fn source_graph(base: &Value, scope: &str) -> Result<EndpointGraph, &
                         if !matches!(outbound["protocol"].as_str(), Some("vless" | "hysteria")) {
                             return Err(bad());
                         }
-                        matched = true;
                         if !selected.contains(&i) {
                             selected.push(i);
                         }
                     }
                 }
-                if !matched {
-                    return Err(bad());
-                }
+            }
+            // Xray selects the union of matching prefixes, not one node per prefix.
+            if selected.is_empty() {
+                return Err(bad());
             }
             if let Some(strategy) = balancer.get("strategy") {
                 match strategy["type"].as_str() {
@@ -276,14 +331,17 @@ pub(super) fn source_graph(base: &Value, scope: &str) -> Result<EndpointGraph, &
                     Some("random") => {}
                     _ => return Err(bad()),
                 }
-                if let Some(costs) = strategy["settings"].get("costs") {
-                    if costs.as_array().is_none_or(|items| !items.is_empty()) {
-                        return Err(bad());
-                    }
+            }
+            let mut clean = keep_keys(balancer, &["strategy"]);
+            let least_load = clean["strategy"]["type"] == "leastLoad";
+            if let Some(costs) = clean.pointer_mut("/strategy/settings/costs") {
+                if least_load {
+                    remap_costs(costs, source, &selected, scope)?;
+                } else if costs.as_array().is_none_or(|items| !items.is_empty()) {
+                    return Err(bad());
                 }
             }
             roots.extend(selected.iter().copied());
-            let mut clean = keep_keys(balancer, &["strategy"]);
             clean["tag"] = json!(format!("src-{scope}-b-{index:04x}"));
             clean["selector"] = json!(selected
                 .iter()

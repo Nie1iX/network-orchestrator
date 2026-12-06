@@ -10,6 +10,10 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+### Fixed
+
+- Start Xray VPN profiles using weighted server pools from subscriptions.
+
 ## [0.21.0] - 2026-12-05
 
 Core 0.20.1.

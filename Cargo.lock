@@ -2876,6 +2876,7 @@ dependencies = [
  "ipnet",
  "libc",
  "net-route",
+ "regex",
  "reqwest",
  "rustls",
  "serde",

@@ -21,7 +21,7 @@ fn scoped<'a>(tag: &'a str, kind: &str) -> Option<&'a str> {
     .then_some(scope)
 }
 
-fn duration(value: &Value) -> io::Result<()> {
+fn duration_seconds(value: &Value) -> io::Result<f64> {
     let text = string(value)?;
     let (number, multiplier) = if let Some(n) = text.strip_suffix("ms") {
         (n, 0.001)
@@ -36,10 +36,14 @@ fn duration(value: &Value) -> io::Result<()> {
     };
     let seconds = number.parse::<f64>().map_err(|_| rejected())? * multiplier;
     if seconds.is_finite() && (0.001..=86400.0).contains(&seconds) {
-        Ok(())
+        Ok(seconds)
     } else {
         Err(rejected())
     }
+}
+
+fn duration(value: &Value) -> io::Result<()> {
+    duration_seconds(value).map(|_| ())
 }
 
 fn bounded_number(value: &Value, max: f64) -> io::Result<()> {
@@ -53,7 +57,7 @@ fn bounded_number(value: &Value, max: f64) -> io::Result<()> {
     }
 }
 
-fn strategy(value: &Value) -> io::Result<()> {
+fn strategy(value: &Value, selectors: &[Value], max_cost: f64) -> io::Result<()> {
     let map = object(value, &["type", "settings"])?;
     match string(&value["type"])? {
         "random" | "leastPing" => {
@@ -89,17 +93,24 @@ fn strategy(value: &Value) -> io::Result<()> {
                 }
                 if let Some(values) = settings.get("costs") {
                     let values = values.as_array().ok_or_else(rejected)?;
-                    if values.len() > 64 {
+                    if values.len() > selectors.len() {
                         return Err(rejected());
                     }
                     for value in values {
-                        let cost = object(value, &["regexp", "match", "value"])?;
-                        if cost.get("regexp").is_some_and(|v| !v.is_boolean())
-                            || string(&value["match"])?.len() > 256
+                        object(value, &["regexp", "match", "value"])?;
+                        let tag = string(&value["match"])?
+                            .strip_prefix('^')
+                            .and_then(|s| s.strip_suffix('$'))
+                            .ok_or_else(rejected)?;
+                        // The core emits only exact matches on this pool's scoped tags.
+                        if value["regexp"] != true
+                            || !selectors.iter().any(|selector| selector == tag)
+                            || !value["value"]
+                                .as_f64()
+                                .is_some_and(|n| (n as f32) > 0.0 && n <= max_cost)
                         {
                             return Err(rejected());
                         }
-                        bounded_number(&value["value"], 10000.0)?;
                     }
                 }
             }
@@ -315,6 +326,14 @@ pub(super) fn validate(config: &Value) -> io::Result<()> {
             edges.entry(tag).or_default().push(target);
         }
     }
+    let probe_timeout = config
+        .pointer("/burstObservatory/pingConfig/timeout")
+        .map(duration_seconds)
+        .transpose()?
+        .unwrap_or(5.0);
+    // Xray multiplies the observed delay or deviation by sqrt(cost) and
+    // casts to an int64 nanosecond duration. The plain observer times out at 5s.
+    let max_cost = (9e9 / probe_timeout.max(5.0)).powi(2).min(1e16);
     let mut balancers = HashMap::new();
     if let Some(values) = config["routing"].get("balancers") {
         let values = values.as_array().ok_or_else(rejected)?;
@@ -362,7 +381,7 @@ pub(super) fn validate(config: &Value) -> io::Result<()> {
             }
             edges.entry(tag).or_default().push(target);
             if let Some(value) = map.get("strategy") {
-                strategy(value)?;
+                strategy(value, selectors, max_cost)?;
             }
         }
     }
