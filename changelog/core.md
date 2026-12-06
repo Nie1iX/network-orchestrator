@@ -10,6 +10,11 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+### Fixed
+
+- Connect to Xray subscription servers whose balancing rules assign weights
+  to outbounds or list prefixes that no longer match any node.
+
 ## [0.20.1] - 2026-12-05
 
 ### Fixed

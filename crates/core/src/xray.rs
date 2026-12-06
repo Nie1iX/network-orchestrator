@@ -4434,6 +4434,41 @@ mod tests {
     }
 
     #[test]
+    fn provider_least_load_keeps_first_matching_cost_after_retagging() {
+        let mut panel = panel_vless();
+        panel["outbounds"][1] = panel["outbounds"][0].clone();
+        panel["outbounds"][1]["tag"] = json!("reserve-10");
+        panel["burstObservatory"]["subjectSelector"] = json!(["proxy", "reserve"]);
+        panel["routing"] = json!({
+            "rules": [{"type": "field", "network": "tcp,udp", "balancerTag": "auto"}],
+            "balancers": [{"tag": "auto", "selector": ["missing", "proxy", "reserve"],
+                "strategy": {"type": "leastLoad", "settings": {"expected": 2, "costs": [
+                    {"match": "oxy", "value": 2},
+                    {"regexp": true, "match": "^proxy$", "value": 9},
+                    {"regexp": true, "match": "^reserve-\\d+$", "value": 4},
+                    {"regexp": true, "match": "^missing", "value": 8}
+                ]}}}]
+        });
+        let config = tun_compatible_config(&panel).unwrap();
+        let balancer = &config["routing"]["balancers"][0];
+        let selected = ["src-proxy-o-0000", "src-proxy-o-0001"];
+        assert_eq!(balancer["selector"], json!(selected));
+        assert_eq!(
+            config["burstObservatory"]["subjectSelector"],
+            json!(selected)
+        );
+        assert_eq!(
+            balancer["strategy"],
+            json!({"type": "leastLoad", "settings": {"expected": 2, "costs": [
+                {"regexp": true, "match": "^src-proxy-o-0000$", "value": 2},
+                {"regexp": true, "match": "^src-proxy-o-0001$", "value": 4}
+            ]}})
+        );
+        panel["routing"]["balancers"][0]["selector"] = json!(["missing"]);
+        assert!(tun_compatible_config(&panel).is_err());
+    }
+
+    #[test]
     fn provider_pool_rejects_direct_fallback_and_missing_transport() {
         let mut panel = panel_vless();
         panel["routing"] = json!({
@@ -4597,7 +4632,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_health_strategy_requires_observation_and_rejects_unmapped_costs() {
+    fn provider_health_strategy_requires_observation_and_valid_cost_patterns() {
         let mut panel = panel_vless();
         panel.as_object_mut().unwrap().remove("burstObservatory");
         panel.as_object_mut().unwrap().remove("observatory");
@@ -4609,7 +4644,7 @@ mod tests {
         panel["burstObservatory"] =
             json!({"subjectSelector":["proxy"],"pingConfig":{"interval":"1ms"}});
         panel["routing"]["balancers"][0]["strategy"] = json!({
-            "type":"leastLoad","settings":{"costs":[{"regexp":false,"match":"proxy","value":1}]}
+            "type":"leastLoad","settings":{"costs":[{"regexp":true,"match":"[","value":1}]}
         });
         assert!(multinode_endpoint(&xray_json_entry(&panel).unwrap(), "probe").is_err());
     }

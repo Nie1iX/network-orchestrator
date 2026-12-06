@@ -16,6 +16,7 @@ zip = { version = "=6.0.0", default-features = false, features = ["deflate"] }
 serde_yaml = { package = "serde_yaml_ng", version = "0.10" }
 flate2 = "1"
 
+regex = "1"
 reqwest = { version = "=0.13.5", features = ["stream", "socks"] }
 rustls = { version = "=0.23.44", default-features = false, features = ["std"] }
 base64 = "0.22"
