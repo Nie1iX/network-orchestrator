@@ -1814,6 +1814,24 @@ mod tests {
     }
 
     #[test]
+    fn validates_large_exact_costs_within_the_observation_budget() {
+        let mut config = scoped_graph();
+        config["routing"]["balancers"][0]["strategy"] = json!({
+            "type": "leastLoad", "settings": {"costs": [
+                {"regexp": true, "match": "^src-proxy-o-0000$", "value": 10_000_000_000_000_000u64}
+            ]}
+        });
+        assert!(validate_generated(&config).is_ok());
+
+        config["burstObservatory"]["pingConfig"]["timeout"] = json!("2m");
+        assert!(validate_generated(&config).is_err());
+        config["burstObservatory"]["pingConfig"]["timeout"] = json!("5s");
+        config["routing"]["balancers"][0]["strategy"]["settings"]["costs"][0]["match"] =
+            json!("^src-pin-1111111111111111-o-0000$");
+        assert!(validate_generated(&config).is_err());
+    }
+
+    #[test]
     fn rejects_scoped_provider_selection_escapes_and_cycles() {
         let config = scoped_graph();
         for (pointer, value) in [
