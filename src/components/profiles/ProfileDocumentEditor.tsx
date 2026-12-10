@@ -5,7 +5,7 @@ import type { ProfileEditorSession } from "../../profileEditing";
 import Skeleton from "../ui/Skeleton";
 import ConnectionRuleEditor from "./ConnectionRuleEditor";
 import { tr, useLanguage } from "../../i18n";
-import { documentDiff, parseProfileDocument, validateEndpointReferences, type DocumentIssue, type ProfileDocument } from "../../profileDocument";
+import { documentDiff, parseProfileDocument, rebaseSubscriptionDraft, validateEndpointReferences, type DocumentIssue, type ProfileDocument } from "../../profileDocument";
 import { locateDocumentPointer } from "../../profileDocumentLocation";
 import type { NetworkInterface, SubscriptionEndpointInfo, TunnelStatus } from "../../types";
 import { getRuleEditorView, setRuleEditorView, type RuleEditorView } from "../../prefs";
@@ -66,6 +66,7 @@ export default function ProfileDocumentEditor({ profileId, status, interfaces, o
   ).values()];
   const hasErrors = issues.some((issue) => issue.severity === "error");
   const isRunning = status ? status.state === "running" : snapshot?.running ?? false;
+  const canRebase = snapshot?.document.profile.backend === "xray" && Boolean(snapshot.document.profile.subscription);
 
   useEffect(() => {
     onSessionChange?.({ profileId, document: parsed.document, revision: snapshot?.revision ?? null,
@@ -118,15 +119,31 @@ export default function ProfileDocumentEditor({ profileId, status, interfaces, o
       pendingTextJump.current = false;
     }
   };
+  const currentDraft = async (base: EditorSnapshot, document: ProfileDocument) => {
+    if (!canRebase) return { base, document, text };
+    const latest = await invoke<EditorSnapshot>("get_profile_document", { id: profileId });
+    if (latest.revision === base.revision) return { base, document, text };
+    const rebased = rebaseSubscriptionDraft(base.document, document, latest.document, latest.endpoints);
+    if (!rebased) throw new Error(tr("The saved profile changed and could not be merged with your draft. Your edits are still in the editor."));
+    const rebasedText = JSON.stringify(rebased, null, 2);
+    setSnapshot(latest);
+    setDraft({ text: rebasedText, lastValid: rebased });
+    setPreview(null);
+    setConfirmApply(false);
+    if (validateEndpointReferences(rebased, latest.endpoints).some((issue) => issue.severity === "error")) return null;
+    return { base: latest, document: rebased, text: rebasedText };
+  };
   const validate = async () => {
     if (!snapshot || !parsed.document || busy) return;
     setBusy(true);
     setError(null);
     setConfirmApply(false);
     try {
-      const result = await invoke<EditorPreview>("preview_profile_document", { id: profileId, document: parsed.document, expectedRevision: snapshot.revision });
-      setPreview({ text, revision: snapshot.revision, result });
-    } catch (failure) { setError(String(failure)); }
+      const current = await currentDraft(snapshot, parsed.document);
+      if (!current) return;
+      const result = await invoke<EditorPreview>("preview_profile_document", { id: profileId, document: current.document, expectedRevision: current.base.revision });
+      setPreview({ text: current.text, revision: current.base.revision, result });
+    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { setBusy(false); }
   };
   const save = async () => {
@@ -134,17 +151,19 @@ export default function ProfileDocumentEditor({ profileId, status, interfaces, o
     setBusy(true);
     setError(null);
     try {
-      const saved = await invoke<EditorSnapshot>("save_profile_document", { id: profileId, document: parsed.document, expectedRevision: snapshot.revision });
-      const paths = documentDiff(snapshot.document, saved.document);
+      const current = await currentDraft(snapshot, parsed.document);
+      if (!current) return;
+      const saved = await invoke<EditorSnapshot>("save_profile_document", { id: profileId, document: current.document, expectedRevision: current.base.revision });
+      const paths = documentDiff(current.base.document, saved.document);
       const normalized = JSON.stringify(saved.document, null, 2);
       setSnapshot(saved);
       setDraft({ text: normalized, lastValid: saved.document });
       setSavedPaths((previous) => [...new Set([...previous, ...paths])]);
       setNeedsApply((previous) => previous || isRunning && paths.length > 0);
-      setPreview({ text: normalized, revision: saved.revision, result: { ...currentPreview, changedPaths: paths } });
+      setPreview(current.base === snapshot ? { text: normalized, revision: saved.revision, result: { ...currentPreview, changedPaths: paths } } : null);
       setConfirmApply(false);
       await onSaved();
-    } catch (failure) { setError(String(failure)); }
+    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { setBusy(false); }
   };
   const apply = async () => {
@@ -166,7 +185,7 @@ export default function ProfileDocumentEditor({ profileId, status, interfaces, o
   return <section className="profile-document-session" aria-label={tr("Connection configuration")}>
     <header className="profile-editor-toolbar"><h3>{tr("Connection configuration")}</h3><div className="profile-editor-session-actions">
     <span className="profile-editor-footer-note">{busy ? tr("Working…") : tr("Saving never reconnects the tunnel.")}</span>
-    <button type="button" disabled={busy || !parsed.document || referenceIssues.some((issue) => issue.severity === "error")} onClick={() => { void validate(); }}>{tr("Check draft")}</button>
+    <button type="button" disabled={busy || !parsed.document || !canRebase && referenceIssues.some((issue) => issue.severity === "error")} onClick={() => { void validate(); }}>{tr("Check draft")}</button>
     <button type="button" className="btn-primary" disabled={busy || !dirty || !currentPreview?.valid || hasErrors} onClick={() => { void save(); }}>{tr("Save profile")}</button>
     </div></header>
     {error && <div className="save-notice" role="alert">{error}{!snapshot && <button type="button" onClick={() => setReload((value) => value + 1)}>{tr("Retry")}</button>}</div>}

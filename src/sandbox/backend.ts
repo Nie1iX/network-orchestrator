@@ -51,6 +51,7 @@ export class SandboxBackend {
   private serviceDue = new Map<string, number>();
   private serviceAttempts = new Map<string, Map<string, number>>();
   private editRevisions = new Map<string, string>();
+  private editorRevisions = new Map<string, string>();
   private nextEditRevision = 0;
   private loggingVerbosity: LoggingVerbosity = "normal";
 
@@ -75,8 +76,13 @@ export class SandboxBackend {
 
   private editorSnapshot(id: unknown) {
     const profile = this.find(id);
-    const revision = String(++this.nextEditRevision);
-    this.editRevisions.set(revision, JSON.stringify(profile));
+    const content = JSON.stringify(profile);
+    let revision = this.editorRevisions.get(profile.id);
+    if (!revision || this.editRevisions.get(revision) !== content) {
+      revision = String(++this.nextEditRevision);
+      this.editorRevisions.set(profile.id, revision);
+      this.editRevisions.set(revision, content);
+    }
     return {
       document: this.editorView(profile).document, revision,
       endpoints: profile.subscription ? this.dispatch("get_subscription_endpoints", { profileId: profile.id }) : [],

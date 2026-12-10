@@ -1726,6 +1726,7 @@
     "Nodes": "Nodes",
     "Nodes and JSON": "Nodes and JSON",
     "Reload saved profile": "Reload saved profile",
+    "The saved profile changed and could not be merged with your draft. Your edits are still in the editor.": "The saved profile changed and could not be merged with your draft. Your edits are still in the editor.",
     "Draft": "Draft",
     "Unsaved changes": "Unsaved changes",
     "Matches saved profile": "Matches saved profile",

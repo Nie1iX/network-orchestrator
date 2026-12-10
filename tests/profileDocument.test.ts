@@ -7,6 +7,7 @@ import {
   documentDiff,
   moveRoutingRule,
   parseProfileDocument,
+  rebaseSubscriptionDraft,
   removeDocumentValue,
   setDocumentValue,
   type ProfileDocument,
@@ -208,4 +209,35 @@ test("known missing servers stay editable without accepting unknown references",
     { path: "/profile/routing/user/0/target/endpointKey", severity: "warning" },
     { path: "/profile/subscription/backupKeys/0/key", severity: "warning" },
   ]);
+});
+
+test("rebasing retains a disappeared pin without undoing unrelated rule edits", () => {
+  const missing = { ...endpoints[0]!, isMissing: true, active: false };
+  const pin = { selectors: ["domain:bank.test"], target: { kind: "node", endpointKey: missing.key, missing: false } };
+  const direct = { selectors: ["domain:office.test"], target: { kind: "direct" } };
+  const before = document({ id: "profile", backend: "xray", subscription: {}, routing: { base: [], user: [pin] } });
+  const draft = setDocumentValue(before, "/profile/routing/user", [pin, direct]);
+  const refreshed = setDocumentValue(before, "/profile/routing/user/0/target/missing", true);
+  const rebased = rebaseSubscriptionDraft(before, draft, refreshed, [missing]);
+  assert.deepEqual(rebased?.profile.routing, {
+    base: [], user: [{ ...pin, target: { ...pin.target, missing: true } }, direct],
+  });
+});
+
+test("rebasing does not reorder competing edits to the same rule list", () => {
+  const rule = { selectors: ["domain:bank.test"], target: { kind: "proxy" } };
+  const before = document({ id: "profile", backend: "xray", subscription: {}, routing: { base: [], user: [rule] } });
+  const draft = setDocumentValue(before, "/profile/routing/user/0/target/kind", "direct");
+  const competing = setDocumentValue(before, "/profile/routing/user/0/target/kind", "block");
+  assert.equal(rebaseSubscriptionDraft(before, draft, competing, []), null);
+});
+
+test("rebasing refuses to move opaque DNS references on a newer revision", () => {
+  const before = document({
+    id: "profile", backend: "xray", subscription: { lastRefreshAtUnix: 1 },
+    xrayDns: { servers: [{ address: "vault:first" }, { address: "vault:second" }] },
+  });
+  const refreshed = setDocumentValue(before, "/profile/subscription/lastRefreshAtUnix", 2);
+  const draft = setDocumentValue(before, "/profile/xrayDns/servers", [{ address: "vault:second" }, { address: "vault:first" }]);
+  assert.equal(rebaseSubscriptionDraft(before, draft, refreshed, []), null);
 });
