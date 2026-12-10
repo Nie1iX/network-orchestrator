@@ -317,3 +317,56 @@ export function documentDiff(before: ProfileDocument, after: ProfileDocument): s
   compare(before, after, "");
   return [...changed].sort();
 }
+
+function equalJson(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((value, i) => equalJson(value, b[i]));
+  return isObject(a) && isObject(b) && Object.keys(a).length === Object.keys(b).length &&
+    Object.keys(a).every((key) => Object.prototype.hasOwnProperty.call(b, key) && equalJson(a[key], b[key]));
+}
+
+function hasVaultReference(value: unknown): boolean {
+  if (typeof value === "string") return value.startsWith("vault:");
+  if (Array.isArray(value)) return value.some(hasVaultReference);
+  return isObject(value) && Object.values(value).some(hasVaultReference);
+}
+
+export function rebaseSubscriptionDraft(
+  before: ProfileDocument, draft: ProfileDocument, saved: ProfileDocument, endpoints: SubscriptionEndpointInfo[],
+): ProfileDocument | null {
+  if (saved.profile.backend !== "xray" || saved.profile.id !== before.profile.id ||
+      !isObject(saved.profile.subscription)) return null;
+
+  const availability = new Map(endpoints.map((endpoint) => [endpoint.key, endpoint.isMissing]));
+  // Availability comes from the fresh catalog; the pinned key is still a user choice.
+  const reconcile = (document: ProfileDocument) => {
+    const routing = document.profile.routing;
+    if (!isObject(routing)) return document.profile;
+    return { ...document.profile, routing: Object.fromEntries(Object.entries(routing).map(([layer, rules]) => [
+      layer, (layer === "user" || layer === "base") && Array.isArray(rules) ? rules.map((rule) => {
+        if (!isObject(rule) || !isObject(rule.target) || rule.target.kind !== "node" ||
+            typeof rule.target.endpointKey !== "string") return rule;
+        const missing = availability.get(rule.target.endpointKey);
+        if (missing === undefined) return rule;
+        return rule.target.missing === missing ? rule : { ...rule, target: { ...rule.target, missing } };
+      }) : rules,
+    ])) };
+  };
+  let conflict = false;
+  const field = (object: Record<string, unknown>, key: string) =>
+    Object.prototype.hasOwnProperty.call(object, key) ? object[key] : undefined;
+  const merge = (old: unknown, edit: unknown, current: unknown, section: string): unknown => {
+    if (equalJson(edit, old) || equalJson(edit, current)) return current;
+    if (["", "/routing", "/subscription"].includes(section) && isObject(old) && isObject(edit) && isObject(current)) {
+      return Object.fromEntries([...new Set([...Object.keys(current), ...Object.keys(edit), ...Object.keys(old)])]
+        .map((key) => [key, merge(field(old, key), field(edit, key), field(current, key), `${section}/${key}`)])
+        .filter(([, value]) => value !== undefined));
+    }
+    // Ordered lists have no stable row IDs, and vault tokens identify paths, not values.
+    if (equalJson(current, old) && !hasVaultReference(old) && !hasVaultReference(edit)) return edit;
+    conflict = true;
+    return current;
+  };
+  const profile = merge(reconcile(before), reconcile(draft), reconcile(saved), "") as ProfileDocument["profile"];
+  return conflict ? null : { ...draft, profile };
+}

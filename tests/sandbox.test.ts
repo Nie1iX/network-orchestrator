@@ -4,7 +4,7 @@ import { SandboxBackend } from "../src/sandbox/backend.ts";
 import type { AlwaysOnListResult, BackendAvailability, Profile, RouteEntry, RouteLookupResult, ServiceCheck, ServiceCheckResult, TunnelStatus } from "../src/types.ts";
 
 import { explainProfileDocument } from "../src/sandbox/routeExplanation.ts";
-import type { ProfileDocument } from "../src/profileDocument.ts";
+import { rebaseSubscriptionDraft, setDocumentValue, type ProfileDocument } from "../src/profileDocument.ts";
 
 const routeDocument = (profile: ProfileDocument["profile"]): ProfileDocument =>
   ({ version: 1, profile: { backend: "xray", ...profile } });
@@ -82,6 +82,30 @@ test("routing policy updates atomically preserve layer order and reject stale re
     profileId: profile.id, routing: { user: [], base: [] }, privateLanDirect: false,
     expectedRevision: snapshot.revision,
   }), /profile changed/);
+});
+
+test("save after subscription refresh keeps both routing edits and fresh metadata", () => {
+  const backend = new SandboxBackend();
+  backend.invoke("set_subscription_backups", { profileId: "xray", backupKeys: [] });
+  type Snapshot = { document: ProfileDocument; revision: string; endpoints: Parameters<typeof rebaseSubscriptionDraft>[3] };
+  const get = () => backend.invoke("get_profile_document", { id: "xray" }) as Snapshot;
+  const before = get();
+  const draft = setDocumentValue(before.document, "/profile/routing/user", [
+    { selectors: ["full:office.test"], target: { kind: "direct" } },
+  ]);
+  backend.invoke("refresh_subscription", { id: "xray" });
+  assert.throws(() => backend.invoke("save_profile_document", {
+    id: "xray", document: draft, expectedRevision: before.revision,
+  }), /profile changed/i);
+  const refreshed = get();
+  assert.notDeepEqual(refreshed.document.profile.subscription, before.document.profile.subscription);
+  const rebased = rebaseSubscriptionDraft(before.document, draft, refreshed.document, refreshed.endpoints);
+  assert.ok(rebased);
+  const saved = backend.invoke("save_profile_document", {
+    id: "xray", document: rebased, expectedRevision: refreshed.revision,
+  }) as Snapshot;
+  assert.deepEqual(saved.document.profile.routing, draft.profile.routing);
+  assert.deepEqual(saved.document.profile.subscription, refreshed.document.profile.subscription);
 });
 
 test("offline explanation does not invent Xray routing for other backends", () => {

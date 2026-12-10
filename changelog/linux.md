@@ -13,6 +13,8 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 ### Fixed
 
 - Start Xray VPN profiles using weighted server pools from subscriptions.
+- Save non-conflicting edits in the Xray profile editor after a subscription
+  refresh without discarding the draft or reconnecting the tunnel.
 
 ## [0.21.0] - 2026-12-05
 

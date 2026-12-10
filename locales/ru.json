@@ -1807,6 +1807,7 @@
     "Nodes": "Ноды",
     "Nodes and JSON": "Ноды и JSON",
     "Reload saved profile": "Загрузить сохранённый профиль",
+    "The saved profile changed and could not be merged with your draft. Your edits are still in the editor.": "Сохранённый профиль изменился, и объединить его с черновиком не удалось. Ваши правки остались в редакторе.",
     "Draft": "Черновик",
     "Unsaved changes": "Есть несохранённые изменения",
     "Matches saved profile": "Совпадает с сохранённым профилем",
