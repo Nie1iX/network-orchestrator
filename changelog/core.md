@@ -10,6 +10,11 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+### Added
+
+- Identify subscription requests as NetOrch and include the device OS, version and
+  model when available, so providers can distinguish registered devices.
+
 ### Fixed
 
 - Connect to Xray subscription servers whose balancing rules assign weights

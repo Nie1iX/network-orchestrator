@@ -13,6 +13,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+mod device;
+
 #[cfg(test)]
 mod mihomo_subscription_tests {
     #[test]
@@ -52,11 +54,6 @@ mod mihomo_subscription_tests {
         assert_eq!(store.load().unwrap(), document);
     }
 
-    #[test]
-    fn native_subscription_user_agent_is_recognized() {
-        assert!(super::MIHOMO_SUBSCRIPTION_USER_AGENT.starts_with("clash.meta"));
-    }
-
     #[tokio::test]
     async fn native_fetch_sends_client_identity_and_keeps_document() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -82,8 +79,11 @@ mod mihomo_subscription_tests {
                 .await
                 .unwrap();
         let request = server.await.unwrap();
-        assert!(request.contains("user-agent: clash.meta/"));
+        assert!(request.lines().any(|line| {
+            line.starts_with("user-agent: clash.meta/") && line.contains(" netorch/")
+        }));
         assert!(request.contains("x-hwid: device-id"));
+        assert!(request.contains("x-device-os:"));
         assert!(fetched.body.contains("proxy-groups:"));
         assert!(document["proxy-groups"].is_array());
     }
@@ -353,11 +353,12 @@ fn failure(message: &str) -> io::Error {
     io::Error::other(message)
 }
 
-/// Subscription panels (Remnawave, Marzban, …) pick the response format by
-/// User-Agent and answer unknown clients with a placeholder server. v2rayN is
-/// universally recognized and receives the Base64 list of share links.
-pub const SUBSCRIPTION_USER_AGENT: &str = "v2rayN/7.13.8";
-pub const MIHOMO_SUBSCRIPTION_USER_AGENT: &str = "clash.meta/1.19.34";
+/// Keep the format marker first: panels such as Remnawave and Marzban match
+/// User-Agent prefixes to choose a subscription format.
+pub const SUBSCRIPTION_USER_AGENT: &str =
+    concat!("v2rayN/7.13.8 NetOrch/", env!("CARGO_PKG_VERSION"));
+pub const MIHOMO_SUBSCRIPTION_USER_AGENT: &str =
+    concat!("clash.meta/1.19.34 NetOrch/", env!("CARGO_PKG_VERSION"));
 
 pub fn mihomo_http_client() -> io::Result<reqwest::Client> {
     reqwest::Client::builder()
@@ -880,6 +881,7 @@ pub fn summarize_subscription_body(body: &str, content_type: Option<&str>) -> St
         if schemes.is_empty() { "-" } else { &schemes }
     )
 }
+/// Use a subscription HTTP client with automatic redirects disabled.
 pub async fn fetch(
     client: &reqwest::Client,
     source: &str,
@@ -895,15 +897,26 @@ async fn fetch_inner(
     hwid: &str,
 ) -> io::Result<FetchedSubscription> {
     let original = validate_url(source)?;
+    let hwid = if hwid.is_empty() {
+        None
+    } else {
+        let mut header = reqwest::header::HeaderValue::from_str(hwid)
+            .map_err(|_| invalid("Invalid subscription HWID"))?;
+        header.set_sensitive(true);
+        Some(header)
+    };
+    let device_headers = device::headers().await;
     let mut url = original.clone();
-    let mut forward_hwid = true;
+    let mut forward_device = true;
     for redirect in 0..=5 {
         let mut request = client.get(url.clone());
-        if forward_hwid && !hwid.is_empty() {
-            let mut header = reqwest::header::HeaderValue::from_str(hwid)
-                .map_err(|_| invalid("Invalid subscription HWID"))?;
-            header.set_sensitive(true);
-            request = request.header("X-HWID", header);
+        if forward_device {
+            for (name, value) in device_headers {
+                request = request.header(name, value.clone());
+            }
+            if let Some(hwid) = &hwid {
+                request = request.header("X-HWID", hwid.clone());
+            }
         }
         let mut response = request.send().await.map_err(|_| {
             failure("Could not fetch the subscription. Check the URL and network connection.")
@@ -922,7 +935,7 @@ async fn fetch_inner(
             if url.scheme() == "https" && next.scheme() != "https" {
                 return Err(invalid("Insecure subscription redirect was rejected"));
             }
-            forward_hwid &= next.origin() == original.origin();
+            forward_device &= next.origin() == original.origin();
             url = next;
             continue;
         }
@@ -2921,13 +2934,6 @@ mod tests {
     }
 
     #[test]
-    fn client_identifies_as_a_recognized_subscription_app() {
-        // Panels such as Remnawave/Marzban answer unknown User-Agents with a
-        // single placeholder server instead of the real per-country list.
-        assert!(SUBSCRIPTION_USER_AGENT.starts_with("v2rayN/"));
-    }
-
-    #[test]
     fn placeholder_only_subscription_is_detected() {
         let stub = vec!["vless://00000000-0000-4000-8000-000000000000@0.0.0.0:1?security=none#App%20not%20supported".to_string()];
         assert!(is_unsupported_client_placeholder(&stub));
@@ -3133,23 +3139,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cross_origin_redirect_does_not_forward_hwid() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let destination = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    async fn subscription_device_headers_stay_on_the_original_origin() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::{TcpListener, TcpStream};
+
+        async fn read_request(stream: &mut TcpStream) -> String {
+            let mut reader = BufReader::new(stream);
+            let mut request = String::new();
+            while !request.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut request).await.unwrap(), 0);
+            }
+            request
+        }
+
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/sub", origin.local_addr().unwrap());
+        let destination = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let destination_url = format!("http://{}/sub", destination.local_addr().unwrap());
+        let source = tokio::spawn(async move {
+            for location in ["/same-origin", &destination_url] {
+                let (mut stream, _) = origin.accept().await.unwrap();
+                let request = read_request(&mut stream).await;
+                assert!(request
+                    .to_ascii_lowercase()
+                    .contains("\r\nx-hwid: private-hwid\r\n"));
+                for (name, value) in device::headers().await {
+                    assert!(request.lines().any(|line| {
+                        line.split_once(": ").is_some_and(|(header, actual)| {
+                            header.eq_ignore_ascii_case(name.as_str())
+                                && actual.as_bytes() == value.as_bytes()
+                        })
+                    }));
+                }
+                let response = format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
         let target = tokio::spawn(async move {
             let (mut stream, _) = destination.accept().await.unwrap();
-            let mut bytes = [0; 4096];
-            let size = stream.read(&mut bytes).await.unwrap();
-            assert!(!String::from_utf8_lossy(&bytes[..size])
-                .to_ascii_lowercase()
-                .contains("x-hwid"));
+            let request = read_request(&mut stream).await.to_ascii_lowercase();
+            for header in ["x-hwid", "x-device-os", "x-ver-os", "x-device-model"] {
+                assert!(!request.contains(header));
+            }
             stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
                 .await
                 .unwrap();
         });
-        let (url, source) = fake_response(format!("HTTP/1.1 302 Found\r\nLocation: {destination_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")).await;
         assert_eq!(
             fetch(&http_client().unwrap(), &url, "private-hwid")
                 .await
