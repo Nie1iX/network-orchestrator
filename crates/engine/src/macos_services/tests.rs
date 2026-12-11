@@ -227,7 +227,13 @@ fn subscriptions_refetch_hwid_record_failures_redact_and_validate_probes() {
     assert_eq!(s.profile("sub").unwrap().xray_mode, XrayMode::Socks);
     assert_eq!(s.refresh_subscription("sub").unwrap().endpoint_count, 2);
     let requests = worker.join().unwrap();
-    assert!(requests.iter().all(|r| r.contains("x-hwid: private-hwid")));
+    assert!(requests.iter().all(|request| {
+        request.contains("x-hwid: private-hwid")
+            && request.contains("x-device-os: ")
+            && request
+                .lines()
+                .any(|line| line.starts_with("user-agent: v2rayn/") && line.contains(" netorch/"))
+    }));
     let endpoints = s.subscription_endpoints("sub").unwrap();
     assert_eq!(endpoints.len(), 2);
     assert!(endpoints[0].active);

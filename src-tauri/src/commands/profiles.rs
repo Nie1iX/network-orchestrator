@@ -25,7 +25,7 @@ use tauri::State;
 #[cfg(not(target_os = "linux"))]
 use tauri::{Emitter, Manager};
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(test, not(target_os = "linux")))]
 use net_manager_core::subscription::MAX_SUBSCRIPTION_BODY_BYTES;
 static SUBSCRIPTION_REFRESH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -693,22 +693,6 @@ pub(crate) async fn import_subscription_into(
     )
 }
 
-#[cfg(not(target_os = "linux"))]
-async fn read_subscription_response(mut response: reqwest::Response) -> Result<String, String> {
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| "failed to read subscription body".to_string())?
-    {
-        if chunk.len() > MAX_SUBSCRIPTION_BODY_BYTES - bytes.len() {
-            return Err("subscription body exceeds size limit".into());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    String::from_utf8(bytes).map_err(|_| "subscription body is not UTF-8".to_string())
-}
-
 #[cfg(all(test, not(target_os = "linux")))]
 fn import_subscription_body_into(
     vault: &ConfigVault,
@@ -845,25 +829,21 @@ async fn refresh_subscription_into_with_ports(
         .map_err(|_| "Subscription identities could not be migrated")?;
     let profile = subscription_profile(store, id)?;
     let subscription = profile.subscription.as_ref().unwrap();
-    let response = client
-        .get(&subscription.url)
-        .header("X-HWID", &subscription.hwid)
-        .send()
-        .await
-        .map_err(|_| "subscription refresh fetch failed".to_string())?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "subscription refresh returned HTTP {}",
-            response.status()
-        ));
-    }
-    let headers = response.headers().clone();
-    let body = read_subscription_response(response).await?;
-    let meta = net_manager_core::subscription::response_meta_from_headers(&headers, &body);
+    let fetched =
+        net_manager_core::subscription::fetch(client, &subscription.url, &subscription.hwid)
+            .await
+            .map_err(|error| error.to_string())?;
     if subscription_profile(store, id)? != profile {
         return Err("subscription changed during refresh".into());
     }
-    refresh_subscription_body_into_with_metadata(vault, store, id, &body, available, meta)
+    refresh_subscription_body_into_with_metadata(
+        vault,
+        store,
+        id,
+        &fetched.body,
+        available,
+        fetched.meta,
+    )
 }
 
 #[cfg(all(test, not(target_os = "linux")))]
@@ -1093,11 +1073,7 @@ pub(crate) async fn refresh_subscription(
     let _guard = SUBSCRIPTION_REFRESH_LOCK.lock().await;
     let profile = migrated_subscription_profile(&state, &id)?;
     ensure_profile_stopped(&state, &profile, "refreshing subscription").await?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .user_agent(net_manager_core::subscription::SUBSCRIPTION_USER_AGENT)
-        .build()
-        .map_err(|_| "failed to build subscription HTTP client".to_string())?;
+    let client = net_manager_core::subscription::http_client().map_err(|e| e.to_string())?;
     let result =
         refresh_subscription_into(&state.config_vault, &state.profiles, &client, &id).await;
 
@@ -1116,11 +1092,7 @@ pub(crate) async fn refresh_subscription(
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) async fn run_subscription_refresh_loop(app: tauri::AppHandle) {
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .user_agent(net_manager_core::subscription::SUBSCRIPTION_USER_AGENT)
-        .build()
-    else {
+    let Ok(client) = net_manager_core::subscription::http_client() else {
         return;
     };
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -3599,9 +3571,9 @@ mod native_tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = [0; 2048];
             let bytes = stream.read(&mut request).await.unwrap();
-            assert!(String::from_utf8_lossy(&request[..bytes])
-                .to_ascii_lowercase()
-                .contains("x-hwid"));
+            let request = String::from_utf8_lossy(&request[..bytes]).to_ascii_lowercase();
+            assert!(request.contains("\r\nx-hwid: private-hwid\r\n"));
+            assert!(request.contains("\r\nx-device-os:"));
             let body = "trojan://private-secret@other.test:443\nvless://id@two.test:443?security=tls#Other\nhy2://password@one.test:443#Renamed";
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nSubscription-Userinfo: upload=1024; download=2048; total=4096; expire=1798761600\r\n\r\n{body}",
@@ -3939,7 +3911,7 @@ mod native_tests {
         .await
         .unwrap_err();
         server.await.unwrap();
-        assert!(err.contains("size limit"));
+        assert!(err.contains("4 MiB limit"));
         assert!(!err.contains("private-token"));
         assert_eq!(store.load().unwrap().profiles[0], old);
         fs::remove_dir_all(&dir).unwrap();
