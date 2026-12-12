@@ -14,6 +14,8 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 - Identify subscription requests as NetOrch and include the device OS, version and
   model when available, so providers can distinguish registered devices.
+- Replace the source URL of an existing Xray or Mihomo subscription without
+  changing its device ID or cached configuration.
 
 ### Fixed
 

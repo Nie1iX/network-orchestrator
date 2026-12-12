@@ -1047,6 +1047,27 @@ pub(crate) async fn set_tunnel_networks(
     set_tunnel_networks_into(&state.profiles, &id, &networks, &dns_domains)
 }
 
+#[tauri::command]
+pub(crate) async fn set_subscription_url(
+    id: String,
+    url: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let _guard = SUBSCRIPTION_REFRESH_LOCK.lock().await;
+    #[cfg(target_os = "linux")]
+    {
+        linux_profiles_operation(state.inner(), move |service| {
+            service.set_subscription_url(&id, &url)
+        })
+        .await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        net_manager_core::subscription::set_url(&state.profiles, &id, &url)
+            .map_err(|error| error.to_string())
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 #[tauri::command]
 pub(crate) async fn set_subscription_refresh_interval(

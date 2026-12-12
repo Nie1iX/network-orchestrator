@@ -1509,6 +1509,25 @@ fn subscription_profile(store: &ProfileStore, id: &str) -> io::Result<Profile> {
         .ok_or_else(|| invalid("Profile is not a subscription"))
 }
 
+/// Store a replacement source without fetching it or modifying cached configs.
+pub fn set_url(store: &ProfileStore, id: &str, value: &str) -> io::Result<()> {
+    let url = validate_url(value)?;
+    store
+        .update_profile(id, |profile| {
+            if !matches!(profile.backend, TunnelBackend::Xray | TunnelBackend::Mihomo) {
+                return Err(invalid("Profile is not a subscription"));
+            }
+            let subscription = profile
+                .subscription
+                .as_mut()
+                .ok_or_else(|| invalid("Profile is not a subscription"))?;
+            subscription.url = url.into();
+            Ok(())
+        })
+        .map(drop)
+        .map_err(|_| failure("Could not save the subscription URL"))
+}
+
 /// Set (or clear) the auto-refresh interval; the clock restarts now.
 pub fn set_refresh_interval(
     store: &ProfileStore,
@@ -2071,6 +2090,68 @@ mod tests {
             &serde_json::json!({"burstObservatory":{"pingConfig":{"interval":"120s"}}})
         )
         .is_err());
+    }
+
+    #[test]
+    fn changing_subscription_url_preserves_cached_xray_and_mihomo_profiles() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, store) = import_panel(dir.path(), &["NL", "DE"]);
+        switch_endpoint(&vault, &store, "panel", 1, |_| true).unwrap();
+        let mut xray = store.load().unwrap().profiles.remove(0);
+        let xray_endpoints = vault.read_subscription_endpoints("panel").unwrap();
+
+        let source = br#"{"proxies":[],"proxy-groups":[{"name":"Available","type":"select","proxies":["DIRECT"]}],"rules":["MATCH,Available"]}"#;
+        let cached = vault.store_mihomo_source("native", source).unwrap();
+        let mut mihomo = Profile {
+            id: "native".into(),
+            name: "Native".into(),
+            backend: TunnelBackend::Mihomo,
+            config_path: cached.config_path,
+            subscription: Some(
+                serde_json::from_value(serde_json::json!({
+                    "url": "https://old.example.test/source",
+                    "hwid": "test-device",
+                    "endpointCount": 0,
+                    "activeIndex": 0
+                }))
+                .unwrap(),
+            ),
+            ..Profile::default()
+        };
+        store.upsert(mihomo.clone()).unwrap();
+        let normal = Profile {
+            id: "plain".into(),
+            name: "Plain".into(),
+            ..Profile::default()
+        };
+        store.upsert(normal.clone()).unwrap();
+
+        for profile in [&mut xray, &mut mihomo] {
+            set_url(
+                &store,
+                &profile.id,
+                " https://new.example.test/source?key=fixture ",
+            )
+            .unwrap();
+            profile.subscription.as_mut().unwrap().url =
+                "https://new.example.test/source?key=fixture".into();
+            for invalid in [
+                "",
+                "file:///tmp/config",
+                "https://user:pass@new.example.test/",
+            ] {
+                assert!(set_url(&store, &profile.id, invalid).is_err());
+            }
+        }
+        assert!(set_url(&store, "plain", "https://new.example.test/source").is_err());
+        assert!(set_url(&store, "missing", "https://new.example.test/source").is_err());
+        assert_eq!(
+            store.load().unwrap().profiles,
+            vec![xray, mihomo.clone(), normal]
+        );
+        assert!(vault.read_subscription_endpoints("panel").unwrap() == xray_endpoints);
+        assert!(std::fs::read(&mihomo.config_path).unwrap() == source);
     }
 
     fn headers(pairs: &[(&str, &str)]) -> Vec<(String, String)> {

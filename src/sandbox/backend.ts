@@ -52,6 +52,7 @@ export class SandboxBackend {
   private serviceAttempts = new Map<string, Map<string, number>>();
   private editRevisions = new Map<string, string>();
   private editorRevisions = new Map<string, string>();
+  private subscriptionUrls = new Map<string, string>();
   private nextEditRevision = 0;
   private loggingVerbosity: LoggingVerbosity = "normal";
 
@@ -74,9 +75,13 @@ export class SandboxBackend {
     return { document: { version: 1, profile: visit(profile, "/profile") as Record<string, JsonValue> }, references };
   }
 
+  private profileRevisionContent(profile: Profile) {
+    return JSON.stringify([profile, this.subscriptionUrls.get(profile.id)]);
+  }
+
   private editorSnapshot(id: unknown) {
     const profile = this.find(id);
-    const content = JSON.stringify(profile);
+    const content = this.profileRevisionContent(profile);
     let revision = this.editorRevisions.get(profile.id);
     if (!revision || this.editRevisions.get(revision) !== content) {
       revision = String(++this.nextEditRevision);
@@ -92,7 +97,7 @@ export class SandboxBackend {
 
   private editorCandidate(args: Record<string, unknown>): { profile: Profile; document: ProfileDocument; before: ProfileDocument } {
     const stored = this.find(args.id);
-    if (this.editRevisions.get(String(args.expectedRevision)) !== JSON.stringify(stored)) throw new Error("The profile changed. Reload the saved profile before applying this draft.");
+    if (this.editRevisions.get(String(args.expectedRevision)) !== this.profileRevisionContent(stored)) throw new Error("The profile changed. Reload the saved profile before applying this draft.");
     const parsed = parseProfileDocument(JSON.stringify(args.document));
     if (!parsed.document) throw new Error("Invalid profile document");
     const { document: before, references } = this.editorView(stored);
@@ -924,7 +929,7 @@ export class SandboxBackend {
       case "get_profile_document": return this.editorSnapshot(args.id);
       case "set_routing_policy": {
         const p = this.find(args.profileId);
-        if (this.editRevisions.get(String(args.expectedRevision)) !== JSON.stringify(p)) {
+        if (this.editRevisions.get(String(args.expectedRevision)) !== this.profileRevisionContent(p)) {
           throw new Error("The profile changed. Reload the saved profile before applying this draft.");
         }
         if (!args.routing || typeof args.routing !== "object") throw new Error("Invalid routing policy");
@@ -969,14 +974,14 @@ export class SandboxBackend {
       }
       case "apply_profile_document": {
         const profile = this.find(args.id);
-        if (this.editRevisions.get(String(args.expectedRevision)) !== JSON.stringify(profile)) throw new Error("The profile changed. Reload the saved profile before reconnecting.");
+        if (this.editRevisions.get(String(args.expectedRevision)) !== this.profileRevisionContent(profile)) throw new Error("The profile changed. Reload the saved profile before reconnecting.");
         if (this.running.has(profile.id)) this.dispatch("disconnect_profile", { id: profile.id });
         return this.dispatch("connect_profile", { id: profile.id });
       }
       case "get_profile_for_edit": {
         const profile = this.find(args.id);
         const revision = String(++this.nextEditRevision);
-        this.editRevisions.set(revision, JSON.stringify(profile));
+        this.editRevisions.set(revision, this.profileRevisionContent(profile));
         return { profile, revision };
       }
       case "save_profile":
@@ -986,7 +991,7 @@ export class SandboxBackend {
         const p = structuredClone(args.profile) as Profile;
         if (!p.id || !p.name?.trim()) throw new Error("Profile name is required");
         const existing = this.profiles.find((e) => e.id === p.id);
-        if (existing ? this.editRevisions.get(String(args.expectedRevision)) !== JSON.stringify(existing) : args.expectedRevision != null) {
+        if (existing ? this.editRevisions.get(String(args.expectedRevision)) !== this.profileRevisionContent(existing) : args.expectedRevision != null) {
           throw new Error("profile changed; close and reopen the editor to reload");
         }
         if (existing) this.stopped(existing);
@@ -1011,6 +1016,7 @@ export class SandboxBackend {
         const p = this.find(args.id);
         this.stopped(p);
         this.clearServiceState(p.id);
+        this.subscriptionUrls.delete(p.id);
         this.profiles = this.profiles.filter((item) => item.id !== p.id);
         return this.profiles;
       }
@@ -1230,6 +1236,16 @@ export class SandboxBackend {
         const p = this.find(args.profileId);
         if (!p.subscription) throw new Error("Not a subscription profile");
         p.subscription.refreshIntervalMinutes = args.refreshIntervalMinutes as number | null; return this.profiles;
+      }
+      case "set_subscription_url": {
+        const p = this.find(args.id);
+        if (!p.subscription || (p.backend !== "xray" && p.backend !== "mihomo")) throw new Error("Could not save the subscription URL");
+        const invalid = () => new Error("Enter a valid HTTP or HTTPS subscription URL");
+        let url: URL;
+        try { url = new URL(String(args.url ?? "").trim()); } catch { throw invalid(); }
+        if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw invalid();
+        this.subscriptionUrls.set(p.id, url.href);
+        return;
       }
       case "refresh_subscription": {
         const p = this.find(args.id);
