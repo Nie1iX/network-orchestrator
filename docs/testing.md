@@ -11,6 +11,10 @@ host VPNs, routes, DNS or proxy settings.
   default-route filters, then open Diagnostics for the existing route views.
 - A profile's Nodes / JSON action still opens the Network scheme focused on
   that connection, not a second modal editor.
+- On an Xray subscription, open **Profile actions → Change subscription URL**.
+  The old address is not displayed. Reject a `file:` URL and then save a new
+  HTTPS URL without reconnecting or replacing the cached servers. A profile
+  imported from a file does not offer this action.
 - In Setup, add a site/network and choose an output. Rewire a condition to a
   different output on the canvas or through its inspector. Check the JSON:
   native fields, unrelated values and protected references must be preserved.

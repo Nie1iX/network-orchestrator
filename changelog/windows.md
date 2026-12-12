@@ -10,6 +10,11 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+### Added
+
+- Change a subscription URL from the Xray connection menu without re-importing
+  the profile or reconnecting.
+
 ### Changed
 
 - Open Routes on a compact interface overview. Find the network scheme and

@@ -108,6 +108,29 @@ test("save after subscription refresh keeps both routing edits and fresh metadat
   assert.deepEqual(saved.document.profile.subscription, refreshed.document.profile.subscription);
 });
 
+test("changing a subscription URL keeps the active profile and rejects stale drafts without revealing the URL", () => {
+  const backend = new SandboxBackend();
+  const id = "xray";
+  backend.invoke("connect_profile", { id });
+  const statuses = backend.invoke("get_tunnel_statuses");
+  const get = () => backend.invoke("get_profile_document", { id }) as { document: ProfileDocument; revision: string; endpoints: unknown };
+  const before = get();
+  const noSubscription = (backend.invoke("get_profiles") as Profile[]).find((profile) => profile.id === "wg")!;
+  assert.throws(() => backend.invoke("set_subscription_url", { id: noSubscription.id, url: "https://new.example.test/sub" }));
+  assert.throws(() => backend.invoke("set_subscription_url", { id, url: "file:///tmp/config" }), /valid HTTP or HTTPS/);
+  assert.equal(get().revision, before.revision);
+
+  const url = "https://new.example.test/sub?key=private-fixture";
+  backend.invoke("set_subscription_url", { id, url });
+  const after = get();
+  assert.throws(() => backend.invoke("save_profile_document", { id, document: before.document, expectedRevision: before.revision }), /profile changed/i);
+  assert.deepEqual(after.document, before.document);
+  assert.deepEqual(after.endpoints, before.endpoints);
+  assert.deepEqual(backend.invoke("get_tunnel_statuses"), statuses);
+  assert.equal(JSON.stringify(backend.invoke("get_profiles")).includes(url), false);
+  assert.equal(JSON.stringify(after).includes(url), false);
+});
+
 test("offline explanation does not invent Xray routing for other backends", () => {
   assert.throws(() => explainProfileDocument(routeDocument({
     backend: "mihomo",

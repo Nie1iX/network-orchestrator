@@ -588,6 +588,17 @@ impl ProfileService {
         })
     }
 
+    pub fn set_subscription_url(&self, id: &str, url: &str) -> Result<(), String> {
+        let refresh_lock =
+            crate::linux_session::lock_file(&self.root.join("subscription-refresh.lock"))
+                .map_err(failed)?;
+        refresh_lock
+            .try_lock()
+            .map_err(|_| "A subscription refresh is already in progress".to_string())?;
+        let _lock = self.mutation()?;
+        subscription::set_url(&self.store(), id, url).map_err(|error| error.to_string())
+    }
+
     pub fn set_refresh_interval(
         &self,
         id: &str,

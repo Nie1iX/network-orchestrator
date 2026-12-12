@@ -186,6 +186,7 @@ pub fn run() {
             import_subscription,
             refresh_subscription,
             set_subscription_refresh_interval,
+            set_subscription_url,
             measure_subscription_endpoint_delay,
             get_subscription_endpoints,
             switch_subscription_endpoint,

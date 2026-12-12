@@ -33,6 +33,7 @@ import Page from "./Page";
 import ContextMenu from "./ui/ContextMenu";
 import ProfileDetail from "./profiles/ProfileDetail";
 import ProfileRow from "./profiles/ProfileRow";
+import SubscriptionUrlModal from "./profiles/SubscriptionUrlModal";
 import SetsBar from "./profiles/SetsBar";
 import {
   ConnectionSnippet,
@@ -223,6 +224,7 @@ export default function ProfileManager({ onOpenScheme }: { onOpenScheme: (id: st
   >({});
   const [switching, setSwitching] = useState<string | null>(null);
   const [refreshingSubscription, setRefreshingSubscription] = useState<string | null>(null);
+  const [subscriptionUrlId, setSubscriptionUrlId] = useState<string | null>(null);
   const [settingRefreshInterval, setSettingRefreshInterval] = useState<string | null>(null);
   const [openVpnCredentialProfile, setOpenVpnCredentialProfile] = useState<Profile | null>(null);
   const [measuringEndpoints, setMeasuringEndpoints] = useState<Set<string>>(
@@ -2263,6 +2265,7 @@ export default function ProfileManager({ onOpenScheme }: { onOpenScheme: (id: st
               onRefreshSubscription={() =>
                 void onRefreshSubscription(selected)
               }
+              onChangeSubscriptionUrl={() => setSubscriptionUrlId(selected.id)}
               onDiagnose={() => void onDiagnose(selected)}
               onDelete={() => void onDelete(selected)}
               onSwitchEndpoint={(key) =>
@@ -2341,6 +2344,13 @@ export default function ProfileManager({ onOpenScheme }: { onOpenScheme: (id: st
           y={ctxMenu.y}
           onClose={() => setCtxMenu(null)}
           items={ctxMenu.items}
+        />
+      )}
+
+      {subscriptionUrlId && (
+        <SubscriptionUrlModal
+          profileId={subscriptionUrlId}
+          onClose={() => setSubscriptionUrlId(null)}
         />
       )}
 

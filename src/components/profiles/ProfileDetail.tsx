@@ -106,6 +106,7 @@ interface ProfileDetailProps {
   onToggleAlwaysOn: (kind: AlwaysOnKind, enrolled: boolean) => void;
   onCredentials: () => void;
   onRefreshSubscription: () => void;
+  onChangeSubscriptionUrl: () => void;
   onDiagnose: () => void;
   onDelete: () => void;
   onSwitchEndpoint: (key: string) => void;
@@ -155,6 +156,7 @@ export default function ProfileDetail({
   onToggleAlwaysOn,
   onCredentials,
   onRefreshSubscription,
+  onChangeSubscriptionUrl,
   onDiagnose,
   onDelete,
   onSwitchEndpoint,
@@ -383,6 +385,13 @@ export default function ProfileDetail({
                       (os !== "linux" && status.state === "running"),
                   },
                 ]
+              : []),
+            ...(profile.subscription && (profile.backend === "xray" || profile.backend === "mihomo")
+              ? [{
+                  label: t("detail.changeSubscriptionUrl"),
+                  onClick: onChangeSubscriptionUrl,
+                  disabled: refreshingSubscription || switching || isBusy,
+                }]
               : []),
             {
               label: diagBusy ? t("detail.runningDiag") : t("detail.diagnostics"),

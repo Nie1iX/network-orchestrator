@@ -10,6 +10,11 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+### Added
+
+- Change a subscription URL from the connection menu without re-importing the
+  Xray or Mihomo profile or reconnecting.
+
 ### Changed
 
 - Open Routes on a compact overview of saved rules and interface routes, with
