@@ -10,6 +10,10 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-12
+
+Core 0.21.0.
+
 ### Added
 
 - Change a subscription URL from the connection menu without re-importing the
