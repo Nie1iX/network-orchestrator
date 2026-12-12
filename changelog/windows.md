@@ -10,6 +10,11 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+### Changed
+
+- Open Routes on a compact interface overview. Find the network scheme and
+  detailed route views under Diagnostics.
+
 ### Fixed
 
 - Keep profile connection failures visible through background refresh and selection

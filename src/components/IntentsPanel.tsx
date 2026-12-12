@@ -1,14 +1,20 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import {
+  DnsLinkStatus,
   ExplainStatus,
+  NetBirdState,
+  NetDnsStatusResult,
   NetIntentListResult,
   NetIntentSetParams,
   NetIntentView,
   NetTablesResult,
   NetworkInterface,
   Profile,
+  RouteEntry,
+  SystemRoute,
+  TunnelStatus,
 } from "../types";
 import {
   analyzeIntents,
@@ -16,8 +22,13 @@ import {
   uncoveredEndpointIntents,
 } from "../intentDoctor";
 import { useT } from "../i18n";
+import { getPlatformCapabilities } from "../platform";
+import { interfaceLabels } from "../routeOverview";
 import { useToast } from "./ui/Toast";
 import Modal from "./Modal";
+import OverflowMenu from "./ui/OverflowMenu";
+import Skeleton from "./ui/Skeleton";
+import { InterfaceRoutes, overviewLinkName, RoutePrefixes } from "./RouteOverview";
 import { PlusIcon } from "../icons";
 
 const STATUS_CLASS: Record<ExplainStatus, string> = {
@@ -56,12 +67,6 @@ const EMPTY_DRAFT: IntentDraft = {
   editing: false,
 };
 
-function pathLabel(intent: NetIntentView): string {
-  return intent.path.kind === "direct"
-    ? "direct"
-    : (intent.path.interface ?? "?");
-}
-
 function slug(text: string): string {
   return (
     text
@@ -73,64 +78,76 @@ function slug(text: string): string {
 
 /** "Which destinations go through which path" — the user-facing routing
  *  rules the daemon enforces and re-arms across restarts. */
-export default function IntentsPanel() {
+export default function IntentsPanel({ hideIpv6 }: { hideIpv6: boolean }) {
   const t = useT();
   const toast = useToast();
-  const [intents, setIntents] = useState<NetIntentView[] | null>(null);
-  const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [suggestions, setSuggestions] = useState<IntentSuggestion[]>([]);
+  const [snapshot, setSnapshot] = useState<{
+    linux: boolean;
+    intents: NetIntentView[];
+    profiles: Profile[];
+    suggestions: IntentSuggestion[];
+    routes: (SystemRoute | RouteEntry)[] | null;
+    names: ReadonlyMap<string, string>;
+    ifaces: string[];
+    dns: DnsLinkStatus[];
+    error: string | null;
+    routeError: string | null;
+  } | null>(null);
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
-  const [ifaces, setIfaces] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const requestId = useRef(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [draft, setDraft] = useState<IntentDraft | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const refresh = useCallback(async () => {
-    try {
-      const [result, tables, interfaces, profiles] = await Promise.all([
-        invoke<NetIntentListResult>("net_intent_list"),
-        invoke<NetTablesResult>("get_net_tables").catch(() => null),
-        invoke<NetworkInterface[]>("get_interfaces").catch(() => []),
-        invoke<Profile[]>("get_profiles").catch(() => []),
-      ]);
-      setIntents(result.intents);
-      setProfiles(profiles);
-      setSuggestions(
-        analyzeIntents({
-          intents: result.intents,
-          routes: tables?.routes ?? [],
-          interfaces,
-          profiles,
-        }),
-      );
-      if (tables) {
-        setIfaces(
-          [
-            ...new Set(
-              tables.routes.flatMap((route) =>
-                route.interfaceName ? [route.interfaceName] : [],
-              ),
-            ),
-          ].sort(),
-        );
-      }
-      setError(null);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setLoading(false);
-    }
+    const id = ++requestId.current;
+    setLoading(true);
+    const platform = await getPlatformCapabilities().catch(() => null);
+    if (id !== requestId.current) return;
+    const linux = platform?.os === "linux";
+    const routeSnapshot = async () => {
+      const tables = linux ? await invoke<NetTablesResult>("get_net_tables").catch(() => null) : null;
+      if (tables?.available) return { routes: tables.routes, systemRoutes: tables.routes };
+      return { routes: await invoke<RouteEntry[]>("get_routes"), systemRoutes: [] };
+    };
+    const [inventory, result, interfaces, profiles, statuses, dns, netbird] = await Promise.all([
+      routeSnapshot().then((value) => ({ value, error: null }), (error: unknown) => ({ value: null, error: String(error) })),
+      (linux ? invoke<NetIntentListResult>("net_intent_list") : Promise.resolve({ intents: [] }))
+        .then((value) => ({ intents: value.intents, error: null }), (error: unknown) => ({ intents: [], error: String(error) })),
+      invoke<NetworkInterface[]>("get_interfaces").catch(() => []),
+      invoke<Profile[]>("get_profiles").catch(() => []),
+      invoke<TunnelStatus[]>("get_tunnel_statuses").catch(() => []),
+      linux ? invoke<NetDnsStatusResult>("net_dns_status").catch(() => null) : null,
+      linux ? invoke<NetBirdState>("netbird_status").catch(() => null) : null,
+    ]);
+    if (id !== requestId.current) return;
+    const routes = inventory.value?.routes ?? null;
+    setSnapshot({
+      linux, routes, profiles, intents: result.intents, error: result.error, routeError: inventory.error,
+      dns: dns?.available ? dns.links : [],
+      names: interfaceLabels(interfaces, profiles, statuses, netbird),
+      suggestions: analyzeIntents({ intents: result.intents, routes: inventory.value?.systemRoutes ?? [], interfaces, profiles }),
+      ifaces: [...new Set([
+        ...interfaces.map((link) => link.name),
+        ...(routes ?? []).flatMap((route) => route.interfaceName ? [route.interfaceName] : []),
+      ])].sort(),
+    });
+    setLoading(false);
   }, []);
 
   useEffect(() => {
     void refresh();
     const handler = () => void refresh();
     window.addEventListener("route-changed", handler);
-    return () => window.removeEventListener("route-changed", handler);
+    return () => {
+      ++requestId.current;
+      window.removeEventListener("route-changed", handler);
+    };
   }, [refresh]);
+
+  const { linux, intents = [], profiles = [], ifaces = [], suggestions = [], names = new Map<string, string>() } = snapshot ?? {};
 
   const save = async () => {
     if (!draft) return;
@@ -174,7 +191,7 @@ export default function IntentsPanel() {
       if (draft.scope === "all" && params.path.kind === "interface") {
         for (const fix of uncoveredEndpointIntents(
           profiles,
-          intents ?? [],
+          intents,
           params.path.interface ?? "uplink",
           [params.id],
         )) {
@@ -284,31 +301,39 @@ export default function IntentsPanel() {
   };
 
   const visibleSuggestions = suggestions.filter((s) => !dismissed.has(s.key));
+  const visibleRules = intents.flatMap((intent) => {
+    const destinations = hideIpv6 ? intent.destinations.filter((destination) => !destination.includes(":")) : intent.destinations;
+    return destinations.length ? [{ intent, destinations: [...new Set(destinations)] }] : [];
+  });
   const canSave =
     !saving &&
     !!draft &&
     (draft.scope === "all" || !!draft.destinations.trim());
 
   return (
-    <section>
-      <div className="system-head-row">
-        <h3 className="system-tables-heading">{t("intents.title")}</h3>
-        <button
-          type="button"
-          className="btn-sm btn-with-icon"
-          onClick={() => {
-            setFormError(null);
-            setDraft({ ...EMPTY_DRAFT });
-          }}
-        >
-          <PlusIcon size={12} />
-          {t("intents.add")}
-        </button>
-      </div>
-      <p className="flow-hint">{t("intents.hint")}</p>
+    <div className="route-overview">
+      {(!snapshot || linux) && <section className="route-overview-section" aria-labelledby="saved-rules-heading" aria-busy={loading}>
+        <div className="system-head-row route-overview-heading">
+          <h3 id="saved-rules-heading">{t("routes.myRules")}</h3>
+          <div className="route-overview-actions">
+            {linux && <button
+              type="button"
+              className="btn-sm btn-primary btn-with-icon"
+              onClick={() => {
+                setFormError(null);
+                setDraft({ ...EMPTY_DRAFT });
+              }}
+            >
+              <PlusIcon size={12} />
+              {t("routes.addRule")}
+            </button>}
+          </div>
+        </div>
 
       {visibleSuggestions.length > 0 && (
-        <div className="intent-doctor">
+        <details className="route-overview-doctor">
+          <summary>{t("routes.routingIssues", { n: visibleSuggestions.length })}</summary>
+          <div className="intent-doctor">
           {visibleSuggestions.map((suggestion) => (
             <div key={suggestion.key} className="intent-doctor-card">
               <div className="intent-doctor-text">
@@ -349,7 +374,7 @@ export default function IntentsPanel() {
                 ) : (
                   <button
                     type="button"
-                    className="btn-sm btn-primary"
+                    className="btn-sm"
                     disabled={busy === suggestion.key}
                     onClick={() => applySuggestion(suggestion)}
                   >
@@ -368,94 +393,48 @@ export default function IntentsPanel() {
               </div>
             </div>
           ))}
-        </div>
+          </div>
+        </details>
       )}
 
-      {loading ? (
-        <p>{t("routes.systemLoading")}</p>
-      ) : error ? (
-        <p className="error">{t("routes.systemError", { err: error })}</p>
-      ) : !intents || intents.length === 0 ? (
-        <div className="system-intent-empty">
-          <p>{t("intents.empty")}</p>
-          <p className="flow-hint">{t("intents.emptySteps")}</p>
-        </div>
-      ) : (
-        <table className="route-table">
-          <thead>
-            <tr>
-              <th>{t("intents.colId")}</th>
-              <th>{t("intents.colDestinations")}</th>
-              <th>{t("intents.colPath")}</th>
-              <th className="num">{t("routes.metricCol")}</th>
-              <th>{t("routes.intentStatus")}</th>
-              <th>{t("routes.intentDetail")}</th>
-              <th aria-label={t("routes.colActions")} />
-            </tr>
-          </thead>
-          <tbody>
-            {intents.map((intent) => (
-              <tr key={intent.id}>
-                <td className="mono">{intent.id}</td>
-                <td className="mono system-route-details">
-                  {intent.destinations.join(" ")}
-                </td>
-                <td className="mono">{pathLabel(intent)}</td>
-                <td className="num mono">{intent.metric}</td>
-                <td>
-                  <span
-                    className={`state-badge ${STATUS_CLASS[intent.status]}`}
-                  >
-                    {t(`routes.status.${intent.status}`)}
-                  </span>
-                </td>
-                <td>
-                  {intent.detail}
-                  {intent.wanted > 0 && (
-                    <span className="mono system-route-details">
-                      {" "}
-                      {intent.installed}/{intent.wanted}
+        {!snapshot ? <Skeleton height="3rem" /> : snapshot.error ? (
+          <p className="save-notice" role="alert">{t("routes.rulesLoadError", { err: snapshot.error })}</p>
+        ) : visibleRules.length === 0 ? (
+          <p className="row-hint">{t(intents.length ? "routes.noVisibleRules" : "intents.empty")}</p>
+        ) : (
+          <ul className="route-overview-list">
+            {visibleRules.map(({ intent, destinations }) => (
+              <li className="route-overview-row route-overview-rule" key={intent.id}>
+                <span className="route-overview-label">
+                  <strong>{intent.id}</strong>
+                  <span className="route-overview-rule-meta">
+                    <small>{intent.path.kind === "direct" ? t("rules.direct") : overviewLinkName(intent.path.interface ?? "?", names)}</small>
+                    <span className={`state-badge ${STATUS_CLASS[intent.status]}`} title={intent.detail}>
+                      {t(`routes.status.${intent.status}`)}
                     </span>
-                  )}
-                </td>
-                <td className="system-actions">
-                  <button
-                    type="button"
-                    className="btn-sm"
-                    disabled={busy === intent.id}
-                    title={
-                      intent.enabled
-                        ? t("intents.disable")
-                        : t("intents.enable")
-                    }
-                    onClick={() => toggle(intent)}
-                  >
-                    {intent.enabled
-                      ? t("intents.disable")
-                      : t("intents.enable")}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-sm"
-                    disabled={busy === intent.id}
-                    onClick={() => openEdit(intent)}
-                  >
-                    {t("intents.edit")}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-sm btn-danger"
-                    disabled={busy === intent.id}
-                    onClick={() => del(intent)}
-                  >
-                    {t("common.delete")}
-                  </button>
-                </td>
-              </tr>
+                  </span>
+                </span>
+                <div className="route-overview-detail"><RoutePrefixes values={destinations} defaults /></div>
+                <OverflowMenu title={t("routes.ruleActions", { name: intent.id })} items={[
+                  { label: t("intents.edit"), onClick: () => openEdit(intent), disabled: busy === intent.id },
+                  { label: t(intent.enabled ? "intents.disable" : "intents.enable"), onClick: () => { void toggle(intent); }, disabled: busy === intent.id },
+                  { label: t("common.delete"), onClick: () => { void del(intent); }, disabled: busy === intent.id, danger: true },
+                ]} />
+              </li>
             ))}
-          </tbody>
-        </table>
-      )}
+          </ul>
+        )}
+      </section>}
+      <InterfaceRoutes
+        routes={snapshot?.routes ?? null}
+        dns={snapshot?.dns ?? []}
+        intents={intents}
+        names={names}
+        hideIpv6={hideIpv6}
+        loading={loading}
+        error={snapshot?.routeError ?? null}
+        onRefresh={() => { void refresh(); }}
+      />
 
       <Modal
         open={draft !== null}
@@ -565,6 +544,6 @@ export default function IntentsPanel() {
           </div>
         )}
       </Modal>
-    </section>
+    </div>
   );
 }

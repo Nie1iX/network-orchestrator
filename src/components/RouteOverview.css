@@ -1,0 +1,57 @@
+.route-overview {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.route-overview-heading { flex-wrap: wrap; margin-bottom: var(--sp-2); }
+.route-overview-heading h3 { margin: 0; font-size: var(--fs-md); }
+.route-overview-actions, .route-overview-prefixes, .route-overview-domains, .route-overview-rule-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-3);
+}
+.route-overview-actions { align-items: center; }
+.route-overview-list { margin: 0; padding: 0; list-style: none; }
+.route-overview-row {
+  display: grid;
+  grid-template-columns: minmax(0, 12rem) minmax(0, 1fr);
+  gap: var(--sp-1) var(--sp-3);
+  align-items: baseline;
+  border-top: 1px solid var(--border);
+  padding: var(--sp-2) 0;
+}
+.route-overview-rule { grid-template-columns: minmax(0, 12rem) minmax(0, 1fr) auto; }
+.route-overview-row > * { min-width: 0; }
+.route-overview-label, .route-overview-detail { display: grid; gap: var(--sp-1); }
+.route-overview-label code, .route-overview-label small, .route-overview-domains > span {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+.route-overview-prefixes code { font-size: var(--fs-sm); }
+.route-overview-prefixes summary, .route-overview-bridges > details > summary {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+.route-overview summary { cursor: pointer; }
+.route-overview summary:hover { color: var(--accent); }
+.route-overview-bridges { padding: var(--sp-2) 0; border-top: 1px solid var(--border); }
+.route-overview-bridges ul, .route-overview-prefixes details > div, .route-overview-doctor .intent-doctor {
+  margin-top: var(--sp-2);
+}
+.route-overview-section > p { margin: var(--sp-2) 0; }
+.route-overview-doctor .intent-doctor-card, .route-overview-doctor .intent-doctor-actions { flex-wrap: wrap; }
+
+@media (max-width: 700px) {
+  .route-overview-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .route-overview-detail { grid-column: 1 / -1; grid-row: 2; }
+  .route-overview-rule > .route-overview-label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-1) var(--sp-2);
+  }
+  .route-overview-rule > .overflow-menu { grid-column: 2; grid-row: 1; }
+}

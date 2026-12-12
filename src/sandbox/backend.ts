@@ -538,6 +538,8 @@ export class SandboxBackend {
   private externalIfaces = [
     iface("wg-home", 90, false, "up", "wireGuard"),
     iface("tun-happ", 91, false, "up", "xray"),
+    { ...iface("wt0", 92, false, "up", "wireGuard"), friendlyName: "NetBird" },
+    iface("tailscale0", 5, false, "up", { other: "Tailscale" }),
   ];
   private enrollment: AlwaysOnListResult = { profiles: [], paused: false, supportedKinds: ["wireGuard", "staticRoutes", "xrayTun", "mihomoTun"] };
   private loginAutostart = false;
@@ -1393,6 +1395,9 @@ export class SandboxBackend {
           { family: "ipv4", destination: "128.0.0.0/1", table: 254, routeType: "unicast", scope: "universe", protocol: 3, managed: false, gateway: null, interfaceIndex: 91, interfaceName: "tun-happ", metric: 0, prefSource: null, nexthops: [] },
           { family: "ipv4", destination: "198.51.100.88/32", table: 254, routeType: "unicast", scope: "universe", protocol: 79, managed: true, gateway: "192.168.1.1", interfaceIndex: 23, interfaceName: "enp59s0u2", metric: 51, prefSource: null, nexthops: [] },
           { family: "ipv4", destination: "0.0.0.0/1", table: 2022, routeType: "unicast", scope: "universe", protocol: 3, managed: false, gateway: "198.18.0.2", interfaceIndex: 132, interfaceName: "Mihomo", metric: 0, prefSource: null, nexthops: [] },
+          { family: "ipv4", destination: "10.10.0.0/16", table: 7120, routeType: "unicast", scope: "link", protocol: 3, managed: false, gateway: null, interfaceIndex: 92, interfaceName: "wt0", metric: null, prefSource: null, nexthops: [] },
+          { family: "ipv6", destination: "::/0", table: 254, routeType: "unicast", scope: "universe", protocol: 16, managed: false, gateway: "fe80::1", interfaceIndex: 23, interfaceName: "enp59s0u2", metric: 100, prefSource: null, nexthops: [] },
+          { family: "ipv4", destination: "172.20.0.0/16", table: 254, routeType: "unicast", scope: "link", protocol: 2, managed: false, gateway: null, interfaceIndex: 27, interfaceName: "br-0123456789ab", metric: null, prefSource: null, nexthops: [] },
         ],
         rules: [
           { family: "ipv4", priority: 0, action: "lookup", table: 255, goto: null, from: null, to: null, fwmark: null, fwmask: null, iifname: null, oifname: null, uidRange: null, sourcePortRange: null, destinationPortRange: null, ipProtocol: null, suppressPrefixLength: null, suppressIfGroup: null, tunId: null, tos: 0, invert: false, protocol: 0, managed: false },
@@ -1443,6 +1448,7 @@ export class SandboxBackend {
         links: [
           { interfaceIndex: 132, interfaceName: "Mihomo", servers: ["198.18.0.2", "fdfe:dcba:9876::2"], currentServer: "198.18.0.2", defaultRoute: true, domains: [{ domain: ".", routeOnly: true }] },
           { interfaceIndex: 5, interfaceName: "tailscale0", servers: ["100.100.100.100"], currentServer: "100.100.100.100", defaultRoute: false, domains: [{ domain: "tailfa4e85.ts.net", routeOnly: false }, { domain: "ts.net", routeOnly: true }] },
+          { interfaceIndex: 92, interfaceName: "wt0", servers: ["100.85.0.1"], currentServer: "100.85.0.1", defaultRoute: false, domains: [{ domain: "internal", routeOnly: true }] },
           { interfaceIndex: 23, interfaceName: "enp59s0u2", servers: ["192.168.1.1"], currentServer: "192.168.1.1", defaultRoute: true, domains: [] },
         ],
       };

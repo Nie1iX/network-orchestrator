@@ -10,6 +10,12 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+### Changed
+
+- Open Routes on a compact overview of saved rules and interface routes, with
+  VPN names and per-interface DNS domains where available. Find the network
+  scheme, route tree and kernel tables under Diagnostics.
+
 ### Fixed
 
 - Start Xray VPN profiles using weighted server pools from subscriptions.

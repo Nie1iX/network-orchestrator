@@ -5,8 +5,12 @@
 Use `npm run dev:sandbox` for the synthetic browser surface; it must not change
 host VPNs, routes, DNS or proxy settings.
 
-- Routes opens Network scheme. A profile's Nodes / JSON action opens the same
-  screen focused on that connection, not a second modal editor.
+- Routes opens Overview. Look for saved rules and interface routes without
+  opening a kernel table. NetBird's `internal` DNS scope is separate from its
+  IP prefix; the container bridge starts collapsed. Check the IPv6 and
+  default-route filters, then open Diagnostics for the existing route views.
+- A profile's Nodes / JSON action still opens the Network scheme focused on
+  that connection, not a second modal editor.
 - In Setup, add a site/network and choose an output. Rewire a condition to a
   different output on the canvas or through its inspector. Check the JSON:
   native fields, unrelated values and protected references must be preserved.

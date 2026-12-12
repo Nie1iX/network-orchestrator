@@ -13,11 +13,10 @@ import { RouteLookupResult, RouteMap as RouteMapData } from "../types";
 import { TranslationKey, tr, useT } from "../i18n";
 import { setRoutesPrefs, useRoutesPrefs } from "../prefs";
 
-type RouteTab = "intents" | "flow" | "tree" | "table" | "system";
+type RouteTab = "overview" | "flow" | "tree" | "table" | "system";
 
-const TABS: { id: RouteTab; labelKey: TranslationKey }[] = [
+const DIAGNOSTICS: { id: RouteTab; labelKey: TranslationKey }[] = [
   { id: "flow", labelKey: "routes.flow" },
-  { id: "intents", labelKey: "routes.intents" },
   { id: "tree", labelKey: "routes.tree" },
   { id: "table", labelKey: "routes.table" },
   { id: "system", labelKey: "routes.system" },
@@ -30,7 +29,9 @@ export default function RouteView({ focusProfileId, onFocusProfile, onEditorStat
 }) {
   const t = useT();
   const prefs = useRoutesPrefs();
-  const [tab, setTab] = useState<RouteTab>("flow");
+  const [tab, setTab] = useState<RouteTab>(focusProfileId ? "flow" : "overview");
+  const inDiagnostics = tab !== "overview";
+  const showLookup = inDiagnostics && tab !== "flow";
   const [schemeState, setSchemeState] = useState<NetworkEditorState>({ dirty: false, busy: false });
   const schemeChanged = useCallback((state: NetworkEditorState) => { setSchemeState(state); onEditorState(state); }, [onEditorState]);
   useEffect(() => { if (focusProfileId) setTab("flow"); }, [focusProfileId]);
@@ -59,12 +60,12 @@ export default function RouteView({ focusProfileId, onFocusProfile, onEditorStat
   }, []);
 
   useEffect(() => {
-    if (tab === "flow") return;
+    if (!showLookup) return;
     void loadSummary();
     const handler = () => void loadSummary();
     window.addEventListener("route-changed", handler);
     return () => window.removeEventListener("route-changed", handler);
-  }, [loadSummary, tab]);
+  }, [loadSummary, showLookup]);
 
   const lookup = async () => {
     const target = lookupDest.trim();
@@ -93,18 +94,16 @@ export default function RouteView({ focusProfileId, onFocusProfile, onEditorStat
       <div className="routes-toolbar">
         <h2>{t("routes.title")}</h2>
         <nav className="route-tabs" aria-label={t("routes.viewsAria")}>
-          {TABS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`route-tab ${tab === item.id ? "active" : ""}`}
-              onClick={() => { void changeView(item.id); }}
-            >
-              {t(item.labelKey)}
-            </button>
-          ))}
+          <button type="button" className={`route-tab ${!inDiagnostics ? "active" : ""}`}
+            aria-pressed={!inDiagnostics} onClick={() => { void changeView("overview"); }}>
+            {tr("Overview")}
+          </button>
+          <button type="button" className={`route-tab ${inDiagnostics ? "active" : ""}`}
+            aria-pressed={inDiagnostics} onClick={() => { if (!inDiagnostics) void changeView("tree"); }}>
+            {t("detail.diagnostics")}
+          </button>
         </nav>
-        {tab !== "flow" && map && (
+        {showLookup && map && (
           <div className="routes-summary">
             <span className="route-stat">
               {t("routes.activeCount", { n: activeCount ?? 0 })}
@@ -149,7 +148,7 @@ export default function RouteView({ focusProfileId, onFocusProfile, onEditorStat
             </label>
           )}
         </div>}
-        {tab !== "flow" && <form
+        {showLookup && <form
           className="lookup-input"
           title={t("routes.lookupHint")}
           onSubmit={(e) => {
@@ -160,6 +159,7 @@ export default function RouteView({ focusProfileId, onFocusProfile, onEditorStat
           <span className="routes-lookup-label">{t("routes.lookupLabel")}</span>
           <input
             type="text"
+            aria-label={t("routes.lookupLabel")}
             value={lookupDest}
             onChange={(e) => setLookupDest(e.currentTarget.value)}
             placeholder={t("routes.lookupPlaceholder")}
@@ -174,8 +174,16 @@ export default function RouteView({ focusProfileId, onFocusProfile, onEditorStat
         </form>}
       </div>
 
-      {tab !== "flow" && lookupError && <p className="error">{lookupError}</p>}
-      {tab !== "flow" && lookupResult && (
+      {inDiagnostics && <nav className="route-tabs" aria-label={t("routes.diagnosticViews")}>
+        {DIAGNOSTICS.map(({ id, labelKey }) => (
+          <button key={id} type="button" className={`route-tab ${tab === id ? "active" : ""}`}
+            aria-pressed={tab === id} onClick={() => { void changeView(id); }}>
+            {t(labelKey)}
+          </button>
+        ))}
+      </nav>}
+      {showLookup && lookupError && <p className="error">{lookupError}</p>}
+      {showLookup && lookupResult && (
         <div className="lookup-result routes-lookup-result">
           <div className="lookup-result-head">
             <span>
@@ -215,7 +223,7 @@ export default function RouteView({ focusProfileId, onFocusProfile, onEditorStat
 
       <div className="route-tab-content">
         <PanelBoundary key={tab}>
-          {tab === "intents" && <IntentsPanel />}
+          {tab === "overview" && <IntentsPanel hideIpv6={prefs.hideIpv6} />}
           {tab === "flow" && <NetworkScheme focusProfileId={focusProfileId} onFocusProfile={onFocusProfile} onEditorState={schemeChanged} />}
           {tab === "tree" && (
             <RouteMap
