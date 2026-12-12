@@ -26,6 +26,7 @@ pub(crate) use net_manager_engine::linux_network::RouteCheckRequest;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RouteCheckRequest {
+    pub target: String,
     /// Canonical routing policy, evaluated user layer before base.
     #[serde(default)]
     pub routing: RoutingPolicy,
