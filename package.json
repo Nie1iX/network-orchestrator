@@ -19,7 +19,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "test:doctor": "node --experimental-strip-types --test tests/intentDoctor.test.ts",
-    "test:diagnostics": "node --experimental-strip-types --test tests/diagnostics.test.ts",
+    "test:diagnostics": "node --experimental-strip-types --test tests/diagnostics.test.ts tests/routeOverview.test.ts",
     "test:profile-document": "node --experimental-strip-types --test tests/profileDocument.test.ts tests/profileDocumentLocation.test.ts"
   },
   "dependencies": {
