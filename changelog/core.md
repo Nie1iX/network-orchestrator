@@ -10,6 +10,8 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-12
+
 ### Added
 
 - Identify subscription requests as NetOrch and include the device OS, version and
