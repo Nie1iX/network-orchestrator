@@ -10,6 +10,10 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-14
+
+Core 0.21.0.
+
 ### Fixed
 
 - Keep saving routing changes when a named proxy exit's saved server disappears
