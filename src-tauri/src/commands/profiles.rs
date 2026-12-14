@@ -139,13 +139,15 @@ pub(crate) fn remove_managed_revision(
     })
 }
 
-fn redact_profiles_for_ipc(mut profiles: Vec<Profile>) -> Vec<Profile> {
-    for profile in &mut profiles {
-        if let Some(subscription) = &mut profile.subscription {
-            subscription.url.clear();
-            subscription.hwid.clear();
-        }
+fn redact_profile_for_ipc(profile: &mut Profile) {
+    if let Some(subscription) = &mut profile.subscription {
+        subscription.url.clear();
+        subscription.hwid.clear();
     }
+}
+
+fn redact_profiles_for_ipc(mut profiles: Vec<Profile>) -> Vec<Profile> {
+    profiles.iter_mut().for_each(redact_profile_for_ipc);
     profiles
 }
 
@@ -310,6 +312,30 @@ pub(crate) async fn get_profiles(state: State<'_, AppState>) -> Result<Vec<Profi
 pub(crate) struct ProfileForEdit {
     profile: Profile,
     revision: String,
+    subscription_url_hint: Option<String>,
+}
+
+fn subscription_url_hint(value: &str) -> Option<String> {
+    let url = reqwest::Url::parse(value.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    Some(url.to_string())
+}
+
+fn profile_for_edit(mut profile: Profile) -> Result<ProfileForEdit, String> {
+    let revision =
+        net_manager_core::profiles::profile_edit_revision(&profile).map_err(|e| e.to_string())?;
+    let subscription_url_hint = profile
+        .subscription
+        .as_ref()
+        .and_then(|subscription| subscription_url_hint(&subscription.url));
+    redact_profile_for_ipc(&mut profile);
+    Ok(ProfileForEdit {
+        profile,
+        revision,
+        subscription_url_hint,
+    })
 }
 
 #[tauri::command]
@@ -323,10 +349,7 @@ pub(crate) async fn get_profile_for_edit(
         &id,
     )
     .map_err(|_| "Profile could not be loaded")?;
-    let revision =
-        net_manager_core::profiles::profile_edit_revision(&profile).map_err(|e| e.to_string())?;
-    let profile = redact_profiles_for_ipc(vec![profile]).remove(0);
-    Ok(ProfileForEdit { profile, revision })
+    profile_for_edit(profile)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -4047,11 +4070,12 @@ mod tests {
     #[cfg(target_os = "linux")]
     use std::net::Ipv4Addr;
     #[test]
-    fn public_profile_and_batch_responses_do_not_serialize_subscription_credentials() {
+    fn profile_responses_mask_subscription_credentials() {
         let mut stored = profile("subscription");
         stored.backend = TunnelBackend::Xray;
         stored.subscription = Some(SubscriptionMeta {
-            url: "https://example.test/private-token".into(),
+            url: "https://private-user:private-password@example.test:8443/private-token?private-query#private-fragment"
+                .into(),
             hwid: "private-hwid".into(),
             endpoint_count: 2,
             active_index: 1,
@@ -4072,8 +4096,17 @@ mod tests {
             node_pool: None,
             pool_keys: Vec::new(),
         });
+        let edit = serde_json::to_value(profile_for_edit(stored.clone()).unwrap()).unwrap();
+        assert_eq!(
+            edit["subscriptionUrlHint"],
+            "https://private-user:private-password@example.test:8443/private-token?private-query#private-fragment"
+        );
+        assert_eq!(edit["profile"]["subscription"]["url"], "");
+        assert_eq!(edit["profile"]["subscription"]["hwid"], "");
+
         let public = redact_profiles_for_ipc(vec![stored.clone()]);
         let json = serde_json::to_string(&public).unwrap();
+        assert!(!json.contains("example.test"));
         assert!(!json.contains("private-token"));
         assert!(!json.contains("private-hwid"));
         assert!(!format!("{public:?}").contains("private-hwid"));
@@ -4084,10 +4117,29 @@ mod tests {
             errors: Vec::new(),
         });
         let json = serde_json::to_string(&batch).unwrap();
+        assert!(!json.contains("example.test"));
         assert!(!json.contains("private-token"));
         assert!(!json.contains("private-hwid"));
         assert!(!format!("{batch:?}").contains("private-token"));
     }
+
+    #[test]
+    fn subscription_url_hint_returns_the_full_http_url() {
+        assert_eq!(
+            subscription_url_hint("http://[::1]:8080/").as_deref(),
+            Some("http://[::1]:8080/")
+        );
+        assert_eq!(
+            subscription_url_hint("https://example.test/?token=private").as_deref(),
+            Some("https://example.test/?token=private")
+        );
+        assert_eq!(subscription_url_hint("file:///private/token"), None);
+        assert_eq!(subscription_url_hint("not a URL"), None);
+        let edit =
+            serde_json::to_value(profile_for_edit(profile("no-subscription")).unwrap()).unwrap();
+        assert!(edit["subscriptionUrlHint"].is_null());
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn fake_xray_process() {

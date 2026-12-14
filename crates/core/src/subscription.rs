@@ -2,7 +2,7 @@
 use crate::subscription_identity::reconcile_catalog_reserved;
 pub(crate) use crate::subscription_identity::{reconcile_catalog, validate_catalog};
 use crate::{
-    config_vault::{ConfigVault, SubscriptionEndpoint},
+    config_vault::{ConfigVault, SubscriptionEndpoint, SubscriptionSidecar},
     models::*,
     profile_import::{profile_listener_ports, select_generated_ports},
     profiles::{ProfileDocument, ProfileStore},
@@ -1212,9 +1212,8 @@ pub fn prepare_endpoint_switch(
     Ok(profile)
 }
 
-/// Endpoint rows for clients: real endpoints first (key + flags), then one
-/// `is_missing` row per stored backup key the refresh no longer returns so
-/// the UI can show — and clear — the dangling choice.
+/// Endpoint rows for clients: real endpoints first (key + flags), then
+/// `is_missing` rows for unavailable saved choices.
 pub fn list_endpoints(
     vault: &ConfigVault,
     store: &ProfileStore,
@@ -1225,7 +1224,9 @@ pub fn list_endpoints(
         .subscription
         .as_ref()
         .ok_or_else(|| invalid("Profile is not a subscription"))?;
-    let endpoints = vault.read_subscription_endpoints(id)?;
+    let SubscriptionSidecar {
+        endpoints, history, ..
+    } = vault.read_subscription_sidecar(id)?;
     let active_key = stored_active_key(&profile).or_else(|| {
         endpoints
             .get(subscription.active_index)
@@ -1298,6 +1299,29 @@ pub fn list_endpoints(
                 in_pool: pooled.contains(stored.key.as_str()),
             });
         }
+    }
+    for key in profile
+        .xray_proxy_exits
+        .iter()
+        .flat_map(|exit| exit.target.endpoint_keys())
+    {
+        if rows.iter().any(|row| row.key == *key) {
+            continue;
+        }
+        let name = history
+            .iter()
+            .find(|entry| entry.id == *key && !entry.last_name.is_empty())
+            .map(|entry| crate::vpn::redact_runtime_log(&entry.last_name))
+            .unwrap_or_else(|| key.clone());
+        rows.push(SubscriptionEndpointInfo {
+            name,
+            key: key.clone(),
+            active: false,
+            protocol: None,
+            is_backup: false,
+            is_missing: true,
+            in_pool: false,
+        });
     }
     Ok(rows)
 }

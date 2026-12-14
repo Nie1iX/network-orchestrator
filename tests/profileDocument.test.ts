@@ -10,6 +10,7 @@ import {
   rebaseSubscriptionDraft,
   removeDocumentValue,
   setDocumentValue,
+  validateEndpointReferences,
   type ProfileDocument,
 } from "../src/profileDocument.ts";
 
@@ -91,6 +92,28 @@ test("referenced pool endpoints are connected while unused endpoints stay hidden
   const graph = buildProfileGraph(document({ xrayProxyExits: [{ name: "Pool", target: { kind: "pool", endpointKeys: [catalog[0]!.key, "second"] } }] }), catalog);
   assert.equal(graph.nodes.filter((node) => node.kind === "endpoint").length, 2);
   assert.equal(graph.edges.filter((edge) => edge.label === "pool member").length, 2);
+});
+
+test("saved missing proxy pool members warn by name and cannot be bound to a new exit", () => {
+  const missing = { ...endpoints[0]!, key: "deadbeefdeadbeef", name: "Old exit", isMissing: true, active: false };
+  const path = "/profile/xrayProxyExits/0/target/endpointKeys/0";
+  const saved = document({ xrayProxyExits: [{ name: "work", target: { kind: "pool", endpointKeys: [missing.key] } }] });
+  const unrelated = setDocumentValue(saved, "/profile/routing", { user: [{ selectors: ["domain:example.test"], target: { kind: "block" } }], base: [] });
+  const [retained] = validateEndpointReferences(unrelated, [missing], saved);
+  assert.equal(retained?.severity, "warning");
+  assert.deepEqual(retained?.proxyExit, { exit: "work", node: "Old exit" });
+
+  const [legacy] = validateEndpointReferences(unrelated, [], saved);
+  assert.equal(legacy?.severity, "warning");
+  assert.deepEqual(legacy?.proxyExit, { exit: "work", node: missing.key });
+
+  const newExit = setDocumentValue(unrelated, "/profile/xrayProxyExits/0/name", "new-exit");
+  assert.equal(validateEndpointReferences(newExit, [missing], saved)[0]?.severity, "error");
+  const invalid = setDocumentValue(unrelated, path, "abad1deaabad1dea");
+  assert.equal(validateEndpointReferences(invalid, [], saved)[0]?.severity, "error");
+  const restored = { ...missing, isMissing: false };
+  assert.deepEqual(validateEndpointReferences(unrelated, [restored], saved), []);
+  assert.equal(validateEndpointReferences(unrelated, [restored, restored], saved)[0]?.severity, "error");
 });
 
 test("missing used endpoint remains visible with an issue", () => {

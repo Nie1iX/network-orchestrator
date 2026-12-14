@@ -74,6 +74,8 @@ pub(crate) struct SubscriptionIdentity {
     pub id: String,
     pub name_hash: String,
     pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_name: String,
 }
 
 pub struct ConfigVault {

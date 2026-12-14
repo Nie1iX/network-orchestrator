@@ -8,7 +8,7 @@ import type {
 } from "../types.ts";
 import type { ConnectionSnippet } from "../components/profiles/sets";
 import { alwaysOnKind } from "../alwaysOn.ts";
-import { buildProfileGraph, documentDiff, parseProfileDocument, type ProfileDocument, type JsonValue } from "../profileDocument.ts";
+import { documentDiff, parseProfileDocument, validateEndpointReferences, type ProfileDocument, type JsonValue } from "../profileDocument.ts";
 import { explainProfileDocument } from "./routeExplanation.ts";
 import type { NetworkPathProbe } from "../networkProbe.ts";
 
@@ -609,6 +609,9 @@ export class SandboxBackend {
       { selectors: ["domain:bank.example", "geosite:category-gov"], target: { kind: "node", endpointKey: this.endpointKeys[4] } },
       { selectors: ["domain:only-pl.example"], target: { kind: "node", endpointKey: "deadbeefdeadbeef", missing: true } },
     ];
+    sub.xrayProxyExits = [{ name: "work", target: { kind: "pool", endpointKeys: [
+      this.endpointKeys[2], this.endpointKeys[3], "deadbeefdeadbeef",
+    ] } }];
     // Linux subscription profiles run as daemon TUN tunnels — needed for the
     // QUIC-reject toggle to be visible in the sandbox.
     sub.xrayMode = "tun";
@@ -957,10 +960,10 @@ export class SandboxBackend {
       case "preview_profile_document": {
         const candidate = this.editorCandidate(args);
         const endpoints = (candidate.profile.subscription ? this.dispatch("get_subscription_endpoints", { profileId: args.id }) : []) as SubscriptionEndpointInfo[];
-        const graph = buildProfileGraph(candidate.document, endpoints);
+        const issues = validateEndpointReferences(candidate.document, endpoints, candidate.before);
         return {
-          valid: !graph.issues.some((issue) => issue.severity === "error"),
-          issues: [...graph.issues, { path: "/profile", message: "Sandbox validation is simulated; no daemon was contacted.", severity: "warning" }],
+          valid: !issues.some((issue) => issue.severity === "error"),
+          issues: [...issues, { path: "/profile", message: "Sandbox validation is simulated; no daemon was contacted.", severity: "warning" }],
           daemonValidated: false, changedPaths: documentDiff(candidate.before, candidate.document),
           requiresReconnect: this.running.has(candidate.profile.id),
         };
@@ -982,7 +985,10 @@ export class SandboxBackend {
         const profile = this.find(args.id);
         const revision = String(++this.nextEditRevision);
         this.editRevisions.set(revision, this.profileRevisionContent(profile));
-        return { profile, revision };
+        const url = profile.subscription
+          ? new URL(this.subscriptionUrls.get(profile.id) ?? "https://subscriptions.example.com/list")
+          : null;
+        return { profile, revision, subscriptionUrlHint: url?.toString() ?? null };
       }
       case "save_profile":
       case "save_vless_profile":
