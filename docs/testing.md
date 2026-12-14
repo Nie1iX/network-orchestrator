@@ -20,9 +20,9 @@ host VPNs, routes, DNS or proxy settings.
   **Routing** tab, as does a saved profile on a platform or backend without
   equivalent routing coverage.
 - On an Xray or Mihomo subscription, open **Profile actions → Edit →
-  Subscription**. The empty password field shows the saved HTTP(S) origin as a
-  placeholder, masking any hidden parts. Check that the empty field cannot
-  save, reject a `file:` URL, and save a new HTTPS URL without reconnecting or
+  Subscription**. The complete saved URL is the editable field value. Check
+  that Save is disabled for an unchanged, empty, or whitespace-only value.
+  Reject a `file:` URL, then save a new HTTPS URL without reconnecting or
   replacing cached servers. A profile imported from a file does not offer a
   Subscription tab.
 - Check/save a draft without connecting. Applying a saved revision requires a
