@@ -10,6 +10,10 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-14
+
+Core 0.21.0.
+
 ### Changed
 
 - Edit Xray routing rules inline, in the order they run. Check a site or IP
