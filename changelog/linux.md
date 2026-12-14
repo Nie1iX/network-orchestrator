@@ -10,6 +10,20 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-14
+
+Core 0.21.0.
+
+### Fixed
+
+- Keep saving routing changes when a named proxy exit's saved server disappears
+  from the subscription. Identify the missing server and exit in the editor.
+
+### Changed
+
+- Keep Xray rule editing in Routing rules and show the full current subscription
+  URL in Edit profile. Saving is disabled until the URL changes.
+
 ## [0.23.0] - 2026-12-14
 
 Core 0.21.0.

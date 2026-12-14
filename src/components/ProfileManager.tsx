@@ -1329,8 +1329,10 @@ export default function ProfileManager({ onEditorState }: { onEditorState: (stat
       return;
     }
     try {
-      const editable = await invoke<{ profile: Profile; revision: string }>("get_profile_for_edit", { id: profile.id });
-      setEditing(editFormState(editable.profile, editable.revision));
+      const editable = await invoke<{ profile: Profile; revision: string; subscriptionUrlHint: string | null }>(
+        "get_profile_for_edit", { id: profile.id },
+      );
+      setEditing(editFormState(editable.profile, editable.revision, editable.subscriptionUrlHint));
       setFormOpen(true);
     } catch (err) {
       setError(String(err));

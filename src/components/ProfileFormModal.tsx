@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { confirm, open as openDialog } from "@tauri-apps/plugin-dialog";
 import Modal from "./Modal";
 import { useToast } from "./ui/Toast";
-import {
+import type {
   AnalyzedRoute,
   HappRoutingImport,
   NetworkInterface,
@@ -16,6 +16,7 @@ import {
   Profile,
   ProfileInspection,
   RoutingPolicy,
+  SubscriptionMeta,
   TunnelBackend,
   WireGuardFields,
   XrayDnsConfig,
@@ -109,7 +110,8 @@ export interface ProfileFormState {
   useSystemProxy: boolean;
   proxyBypass: string;
   isNew: boolean;
-  subscription: import("../types").SubscriptionMeta | null;
+  subscription: SubscriptionMeta | null;
+  subscriptionUrlHint: string | null;
   xrayMode: XrayMode;
   xrayTunInterface: string;
   xrayTunIp: string;
@@ -161,6 +163,7 @@ export function newFormState(
     proxyBypass: "",
     isNew: true,
     subscription: null,
+    subscriptionUrlHint: null,
     // On Linux a SOCKS listener captures no system traffic, so TUN is the
     // mode that actually tunnels; the backend import defaults match this.
     xrayMode: os === "linux" ? "tun" : "socks",
@@ -178,7 +181,7 @@ export function newFormState(
   };
 }
 
-export function editFormState(profile: Profile, revision: string): ProfileFormState {
+export function editFormState(profile: Profile, revision: string, subscriptionUrlHint: string | null): ProfileFormState {
   return {
     preservedProfile: structuredClone(profile),
     expectedRevision: revision,
@@ -204,6 +207,7 @@ export function editFormState(profile: Profile, revision: string): ProfileFormSt
     proxyBypass: profile.proxyBypass.join(", "),
     isNew: false,
     subscription: profile.subscription,
+    subscriptionUrlHint,
     xrayMode: profile.xrayMode ?? "socks",
     xrayTunInterface: profile.xrayTunInterface ?? "xray-tun",
     xrayTunIp: profile.xrayTunIp ?? "172.19.0.1/30",
@@ -247,6 +251,7 @@ export default function ProfileFormModal({
   const [probing, setProbing] = useState(false);
   const [probeResults, setProbeResults] = useState<AnalyzedRoute[] | null>(null);
   const [probeNotice, setProbeNotice] = useState<string | null>(null);
+  const [advancedRoutingOpen, setAdvancedRoutingOpen] = useState(false);
   const [bulkCidrs, setBulkCidrs] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
@@ -259,8 +264,7 @@ export default function ProfileFormModal({
   const [routeCheckResult, setRouteCheckResult] = useState<RouteCheckResult | null>(null);
   const [routeCheckError, setRouteCheckError] = useState<string | null>(null);
   const [selectedTab, setTab] = useState<FormTab>("general");
-  const tab = subscriptionOnly ? "subscription" : selectedTab;
-  const [subscriptionUrl, setSubscriptionUrl] = useState("");
+  const [subscriptionUrl, setSubscriptionUrl] = useState<string | null>(null);
   const [subscriptionError, setSubscriptionError] = useState<string | null>(null);
   const toast = useToast();
   const [mihomoGroups, setMihomoGroups] = useState<MihomoGroupInfo[]>([]);
@@ -271,8 +275,9 @@ export default function ProfileFormModal({
     if (open) {
       setForm(editing);
       setFormError(null);
-      setSubscriptionUrl("");
+      setSubscriptionUrl(null);
       setSubscriptionError(null);
+      setAdvancedRoutingOpen(false);
       setBulkCidrs("");
       setBulkOpen(false);
       setHappPayload("");
@@ -301,26 +306,29 @@ export default function ProfileFormModal({
   const current = form ?? editing;
   if (!current) return null;
 
+  const dedicatedRouting = caps?.os === "linux" && !current.isNew
+    && editing?.backend === "xray" && current.backend === "xray";
+  const tab = subscriptionOnly ? "subscription"
+    : selectedTab === "routing" && dedicatedRouting ? "connection" : selectedTab;
   const canChangeSubscriptionUrl = Boolean(editing?.subscription && (editing.backend === "xray" || editing.backend === "mihomo"));
   const close = () => { if (!saving) onClose(); };
   const changeTab = async (next: FormTab) => {
     if (next === tab || saving) return;
-    if (tab === "subscription" && subscriptionUrl.trim()) {
+    if (tab === "subscription" && subscriptionUrl !== null) {
       if (!await confirm(tr("Discard the unsaved subscription URL?"), { kind: "warning" })) return;
-      setSubscriptionUrl("");
+      setSubscriptionUrl(null);
       setSubscriptionError(null);
     }
     setTab(next);
   };
   const saveSubscriptionUrl = async () => {
-    if (saving || !canChangeSubscriptionUrl || !subscriptionUrl.trim()) return;
+    if (saving || !canChangeSubscriptionUrl || subscriptionUrl === null) return;
     setSaving(true);
     setSubscriptionError(null);
     try {
       if (current !== editing && !await confirm(tr("Discard other unsaved profile changes and save only the subscription URL?"), { kind: "warning" })) return;
       await invoke("set_subscription_url", { id: current.id, url: subscriptionUrl });
       toast("info", tr("detail.subscriptionUrlSaved"));
-      setSubscriptionUrl("");
       onClose();
     } catch (failure) {
       // Only a known validation message is safe to show for a sensitive field.
@@ -352,7 +360,12 @@ export default function ProfileFormModal({
   /** Show a validation error and jump to the tab that contains the field. */
   const fail = (message: string, targetTab: FormTab) => {
     setFormError(message);
-    setTab(targetTab);
+    if (targetTab === "routing" && dedicatedRouting) {
+      setAdvancedRoutingOpen(true);
+      setTab("connection");
+    } else {
+      setTab(targetTab);
+    }
   };
   const routingCount = current.routes.length + current.routing.user.length + current.routing.base.length;
 
@@ -726,7 +739,7 @@ export default function ProfileFormModal({
             form={tab === "subscription" ? "subscription-url-form" : undefined}
             className="btn-primary"
             onClick={tab === "subscription" ? undefined : save}
-            disabled={saving || tab === "subscription" && (!canChangeSubscriptionUrl || !subscriptionUrl.trim())}
+            disabled={saving || tab === "subscription" && (!canChangeSubscriptionUrl || subscriptionUrl === null || !subscriptionUrl.trim() || subscriptionUrl.trim() === current.subscriptionUrlHint?.trim())}
           >
             {saving ? tr("common.saving") : tab === "subscription" ? tr("Save subscription URL") : tr("common.save")}
           </button>
@@ -754,7 +767,7 @@ export default function ProfileFormModal({
         >
           {tr("form.tabConnection")}
         </button>
-        <button
+        {!dedicatedRouting && <button
           type="button"
           role="tab"
           aria-selected={tab === "routing"}
@@ -766,7 +779,7 @@ export default function ProfileFormModal({
           {routingCount > 0 && (
             <span className="modal-tab-count">{routingCount}</span>
           )}
-        </button>
+        </button>}
         {canChangeSubscriptionUrl && <button
           type="button"
           role="tab"
@@ -791,7 +804,8 @@ export default function ProfileFormModal({
           {subscriptionOnly && <p className="row-hint">{tr("profiles.disableAlwaysOnEdit")}</p>}
           <label>
             {tr("Subscription URL")}
-            <input type="password" autoComplete="off" autoFocus required disabled={saving} value={subscriptionUrl}
+            <input type="text" autoComplete="off" disabled={saving} value={subscriptionUrl ?? current.subscriptionUrlHint ?? ""}
+              placeholder={current.subscriptionUrlHint ?? undefined}
               onChange={(event) => setSubscriptionUrl(event.target.value)} aria-describedby="subscription-url-hint" />
           </label>
           <p id="subscription-url-hint" className="row-hint">{tr("detail.subscriptionUrlHint")}</p>
@@ -855,8 +869,9 @@ export default function ProfileFormModal({
       </div>
       )}
 
-      {tab === "connection" && (
+      {(tab === "connection" || tab === "routing") && (
       <div className="modal-tab-body" role="tabpanel">
+      {tab === "connection" && <>
       {current.backend !== "none" && current.backend === "xray" && current.isNew && (
         <label>
           {tr("form.configSource")}
@@ -1290,11 +1305,18 @@ export default function ProfileFormModal({
           )}
         </div>
       )}
-      </div>
-      )}
+      {dedicatedRouting && <button
+        type="button"
+        className="connection-detail-toggle"
+        onClick={() => setAdvancedRoutingOpen((open) => !open)}
+        aria-expanded={advancedRoutingOpen}
+      >
+        <ChevronIcon size={13} collapsed={!advancedRoutingOpen} />
+        {tr("form.advancedRouting")}
+      </button>}
+      </>}
 
-      {tab === "routing" && (
-      <div className="modal-tab-body" role="tabpanel">
+      {(tab === "routing" || (dedicatedRouting && advancedRoutingOpen)) && <>
       {!daemonManagedInterface && <label>
         {tr("form.targetIface")}
         <input
@@ -1460,12 +1482,14 @@ export default function ProfileFormModal({
       )}
       {(current.backend === "xray" || current.backend === "mihomo") && (
         <div className="profile-routes">
-          <div className="profile-routes-head">
-            <span>{tr("form.domainRouting")}</span>
-          </div>
-          <span className="profile-routes-hint">
-            {tr("Manage ordered routing rules in the profile’s routing editor.")}
-          </span>
+          {!dedicatedRouting && <>
+            <div className="profile-routes-head">
+              <span>{tr("form.domainRouting")}</span>
+            </div>
+            <span className="profile-routes-hint">
+              {tr("Manage ordered routing rules in the profile’s routing editor.")}
+            </span>
+          </>}
           <label className="profile-proxy-toggle">
             <input
               type="checkbox"
@@ -1474,7 +1498,7 @@ export default function ProfileFormModal({
             />
             {tr("form.privateLanDirect")}
           </label>
-          {current.backend === "xray" && (
+          {current.backend === "xray" && !dedicatedRouting && (
             <div className="route-check">
               <div className="route-check-row">
                 <input
@@ -1633,6 +1657,7 @@ export default function ProfileFormModal({
           </>}
         </div>
       )}
+      </>}
       </div>
       )}
     </Modal>

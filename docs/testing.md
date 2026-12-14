@@ -14,10 +14,17 @@ host VPNs, routes, DNS or proxy settings.
   use **Move up/down**; intervening rules must keep their relative priority.
   System IP routes and DNS settings are separate. In **Advanced → Edit profile
   JSON**, verify that unrelated fields and protected references are unchanged.
+- On Linux, **Edit** on a saved Xray profile has no **Routing** tab. Under
+  **Connection → Advanced routing and imports**, check bulk CIDR paste/file,
+  Happ import and the advanced Xray options. A new profile still has a
+  **Routing** tab, as does a saved profile on a platform or backend without
+  equivalent routing coverage.
 - On an Xray or Mihomo subscription, open **Profile actions → Edit →
-  Subscription**. The old address is not displayed. Reject a `file:` URL and
-  save a new HTTPS URL without reconnecting or replacing cached servers. A
-  profile imported from a file does not offer a Subscription tab.
+  Subscription**. The complete saved URL is the editable field value. Check
+  that Save is disabled for an unchanged, empty, or whitespace-only value.
+  Reject a `file:` URL, then save a new HTTPS URL without reconnecting or
+  replacing cached servers. A profile imported from a file does not offer a
+  Subscription tab.
 - Check/save a draft without connecting. Applying a saved revision requires a
   separate review and confirmation. Invalid JSON keeps the last valid list
   visible but disables rule changes and saving. Dismissing the discard prompt

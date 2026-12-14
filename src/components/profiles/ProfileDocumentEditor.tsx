@@ -53,7 +53,7 @@ export default function ProfileDocumentEditor({ profile, status, interfaces, onS
   const pendingTextJump = useRef(false);
   const text = draft?.text ?? "";
   const parsed = useMemo(() => parseProfileDocument(text), [text]);
-  const referenceIssues = useMemo(() => draft && snapshot ? validateEndpointReferences(draft.lastValid, snapshot.endpoints) : [], [draft, snapshot]);
+  const referenceIssues = useMemo(() => draft && snapshot ? validateEndpointReferences(draft.lastValid, snapshot.endpoints, snapshot.document) : [], [draft, snapshot]);
   const dirty = Boolean(snapshot && text !== JSON.stringify(snapshot.document, null, 2));
   const currentPreview = preview?.text === text && preview.revision === snapshot?.revision ? preview.result : null;
   const changedPaths = showJson ? currentPreview?.changedPaths ?? (dirty && snapshot && draft ? documentDiff(snapshot.document, draft.lastValid) : []) : [];
@@ -62,6 +62,8 @@ export default function ProfileDocumentEditor({ profile, status, interfaces, onS
       .map((issue) => [JSON.stringify([issue.path, issue.severity, issue.message]), issue] as const),
   ).values()];
   const hasErrors = issues.some((issue) => issue.severity === "error");
+  const visibleIssues = issues.filter((issue) => issue.severity === "error" || issue.proxyExit);
+  const otherWarnings = issues.filter((issue) => issue.severity === "warning" && !issue.proxyExit);
   const isRunning = status ? status.state === "running" : snapshot?.running ?? false;
   const canRebase = snapshot?.document.profile.backend === "xray" && Boolean(snapshot.document.profile.subscription);
 
@@ -128,7 +130,7 @@ export default function ProfileDocumentEditor({ profile, status, interfaces, onS
     setDraft({ text: rebasedText, lastValid: rebased });
     setPreview(null);
     setConfirmApply(false);
-    if (validateEndpointReferences(rebased, latest.endpoints).some((issue) => issue.severity === "error")) return null;
+    if (validateEndpointReferences(rebased, latest.endpoints, latest.document).some((issue) => issue.severity === "error")) return null;
     return { base: latest, document: rebased, text: rebasedText };
   };
   const validate = async () => {
@@ -206,9 +208,11 @@ export default function ProfileDocumentEditor({ profile, status, interfaces, onS
         <button type="button" className="btn-sm" onClick={() => setShowJson(false)}>{tr("Back to rules")}</button>
       </div>}
       {!parsed.document && <div className="save-notice" role="alert">{tr("Invalid JSON: rules show the last valid draft and cannot be edited or saved.")}</div>}
-      {hasErrors && <section className="profile-editor-issues" aria-label={tr("Validation issues")}>
-        {issues.map((issue, index) => issue.severity === "error" && <div key={`${issue.path}-${index}`} className="save-notice" role="alert">
-          <span>{tr(issue.message)}</span><button type="button" className="btn-ghost btn-sm mono" onClick={() => selectTextPath(issue.path)}>{issue.path || "/"}</button>
+      {visibleIssues.length > 0 && <section className="profile-editor-issues" aria-label={tr("Validation issues")}>
+        {visibleIssues.map((issue, index) => <div key={`${issue.path}-${index}`} className="save-notice" role={issue.severity === "error" ? "alert" : undefined}>
+          <span>{tr(issue.message, issue.proxyExit)}</span>
+          <button type="button" className={issue.proxyExit ? "btn-ghost btn-sm" : "btn-ghost btn-sm mono"}
+            onClick={() => selectTextPath(issue.path)}>{issue.proxyExit ? tr("Profile JSON") : issue.path || "/"}</button>
         </div>)}
       </section>}
       <div className="profile-editor-workspace">
@@ -220,9 +224,9 @@ export default function ProfileDocumentEditor({ profile, status, interfaces, onS
           : renderRules(null)}
       </div>
       {currentPreview && <div className="runtime-notice" role="status">{currentPreview.valid ? currentPreview.daemonValidated ? tr("The daemon accepted the generated configuration.") : draft.lastValid.profile.backend === "mihomo" ? tr("Local profile validation passed; privileged validation was not performed.") : tr("Local profile validation passed. Privileged Xray validation was not performed for this backend.") : tr("The draft was rejected. Nothing was saved or reconnected.")}</div>}
-      {issues.some((issue) => issue.severity === "warning") && <details className="profile-editor-diff">
+      {otherWarnings.length > 0 && <details className="profile-editor-diff">
         <summary>{tr("Warnings")}</summary>
-        <ul>{issues.map((issue, index) => issue.severity === "warning" && <li key={`${issue.path}-${index}`}>
+        <ul>{otherWarnings.map((issue, index) => <li key={`${issue.path}-${index}`}>
           {tr(issue.message)} <button type="button" className="btn-ghost btn-sm mono" onClick={() => selectTextPath(issue.path)}>{issue.path || "/"}</button>
         </li>)}</ul>
       </details>}

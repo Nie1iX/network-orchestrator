@@ -2,7 +2,12 @@ import type { SubscriptionEndpointInfo } from "./types.ts";
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type ProfileDocument = { version: 1; profile: { [key: string]: JsonValue } };
-export type DocumentIssue = { path: string; message: string; severity: "error" | "warning" };
+export type DocumentIssue = {
+  path: string;
+  message: string;
+  severity: "error" | "warning";
+  proxyExit?: { exit: string; node: string };
+};
 export type DocumentNode = { id: string; path: string; kind: string; label: string; detail: string; editable: boolean; column: number; order: number };
 export type DocumentEdge = { id: string; from: string; to: string; path: string; label: string };
 export type DocumentGraph = { nodes: DocumentNode[]; edges: DocumentEdge[]; issues: DocumentIssue[] };
@@ -39,11 +44,11 @@ export function buildProfileGraph(document: ProfileDocument, endpoints: Subscrip
   return analyzeProfileDocument(document, endpoints, true);
 }
 
-export function validateEndpointReferences(document: ProfileDocument, endpoints: SubscriptionEndpointInfo[]): DocumentIssue[] {
-  return analyzeProfileDocument(document, endpoints, false).issues;
+export function validateEndpointReferences(document: ProfileDocument, endpoints: SubscriptionEndpointInfo[], saved: ProfileDocument): DocumentIssue[] {
+  return analyzeProfileDocument(document, endpoints, false, saved).issues;
 }
 
-function analyzeProfileDocument(document: ProfileDocument, endpoints: SubscriptionEndpointInfo[], collectGraph: boolean): DocumentGraph {
+function analyzeProfileDocument(document: ProfileDocument, endpoints: SubscriptionEndpointInfo[], collectGraph: boolean, saved?: ProfileDocument): DocumentGraph {
   const nodes: DocumentNode[] = [];
   const edges: DocumentEdge[] = [];
   const issues: DocumentIssue[] = [];
@@ -55,19 +60,30 @@ function analyzeProfileDocument(document: ProfileDocument, endpoints: Subscripti
   const edge = (from: string, to: string, path: string, label: string) => {
     if (collectGraph) edges.push({ id: `${from}:${path}->${to}`, from, to, path, label });
   };
-  const reference = (from: string, key: unknown, path: string, label: string) => {
+  const reference = (from: string, key: unknown, path: string, label: string, exit?: { name: string; retained: boolean }) => {
     const candidates = typeof key === "string" ? matches.get(key) ?? [] : [];
-    if (candidates.length !== 1) {
+    const match = candidates.length === 1 ? candidates[0] : undefined;
+    if (exit && candidates.length < 2 && (!match || match.endpoint.isMissing)) {
+      const node = match?.endpoint.name || (typeof key === "string" && /^[0-9a-f]{16}$/u.test(key) ? key : "");
+      issues.push({
+        path,
+        message: !node ? "Endpoint reference is missing" : exit.retained
+          ? "Node {node} is no longer in the subscription for proxy exit {exit}."
+          : "Node {node} is unavailable for proxy exit {exit}.",
+        severity: exit.retained ? "warning" : "error",
+        ...(node ? { proxyExit: { node: safeLabel(node), exit: safeLabel(exit.name) } } : {}),
+      });
+    } else if (!match) {
       issues.push({ path, message: candidates.length > 1 ? "Endpoint reference is ambiguous" : "Endpoint reference is missing", severity: "error" });
+    } else if (match.endpoint.isMissing) {
+      issues.push({ path, message: "The saved server is unavailable. Its explicit rules remain blocked.", severity: "warning" });
+    }
+    if (!match) {
       if (!collectGraph) return;
       const id = `/unresolved${path}`;
       add(id, "endpoint", "Unresolved endpoint", false, 3);
       edge(from, id, path, label);
     } else {
-      const match = candidates[0]!;
-      if (match.endpoint.isMissing) {
-        issues.push({ path, message: "The saved server is unavailable. Its explicit rules remain blocked.", severity: "warning" });
-      }
       edge(from, match.id, path, label);
     }
   };
@@ -182,14 +198,24 @@ function analyzeProfileDocument(document: ProfileDocument, endpoints: Subscripti
     } else if (key === "xrayProxyExits" && Array.isArray(value)) {
       if (value.length === 0) continue;
       add(path, "exit", "Named exits", true, 1);
+      const previous = saved?.profile.xrayProxyExits;
       value.forEach((entry, index) => {
         const item = `${path}/${index}`;
-        add(item, "exit", isObject(entry) && typeof entry.name === "string" ? entry.name : "Named exit", isObject(entry), 1, index);
+        const name = isObject(entry) && typeof entry.name === "string" ? entry.name : "Named exit";
+        add(item, "exit", name, isObject(entry), 1, index);
         if (!isObject(entry) || !isObject(entry.target)) return;
+        const output = entry.target;
+        const prior = Array.isArray(previous) ? previous.find((entry) =>
+          isObject(entry) && entry.name === name && isObject(entry.target) && entry.target.kind === output.kind
+        ) : undefined;
+        const oldTarget = isObject(prior) && isObject(prior.target) ? prior.target : null;
         add(`${item}/target`, "target", "Connection target", true, 1, index);
-        if (entry.target.kind === "node") reference(item, entry.target.endpointKey, `${item}/target/endpointKey`, "exit endpoint");
-        else if (entry.target.kind === "pool" && Array.isArray(entry.target.endpointKeys)) entry.target.endpointKeys.forEach((ref, member) => reference(item, ref, `${item}/target/endpointKeys/${member}`, "pool member"));
-        else if (collectGraph && (entry.target.kind === "direct" || entry.target.kind === "rules")) edge(item, target(entry.target.kind === "direct" ? "direct" : "proxy"), `${item}/target/kind`, "exit");
+        if (output.kind === "node") reference(item, output.endpointKey, `${item}/target/endpointKey`, "exit endpoint",
+          { name, retained: oldTarget !== null && oldTarget.endpointKey === output.endpointKey });
+        else if (output.kind === "pool" && Array.isArray(output.endpointKeys)) output.endpointKeys.forEach((ref, member) =>
+          reference(item, ref, `${item}/target/endpointKeys/${member}`, "pool member",
+            { name, retained: Array.isArray(oldTarget?.endpointKeys) && oldTarget.endpointKeys.includes(ref) }));
+        else if (collectGraph && (output.kind === "direct" || output.kind === "rules")) edge(item, target(output.kind === "direct" ? "direct" : "proxy"), `${item}/target/kind`, "exit");
       });
     } else if (settings[key] === true || key === "id" || key === "backend") continue;
     else if (key === "configPath") add(path, "source", "Managed source", false, 0);

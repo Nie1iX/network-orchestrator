@@ -145,11 +145,19 @@ pub(crate) fn reconcile_catalog_reserved(
     let mut history = previous.map(|p| p.history.clone()).unwrap_or_default();
     if let Some(previous) = previous {
         for endpoint in &previous.endpoints {
-            if !endpoint.id.is_empty() && !history.iter().any(|h| h.id == endpoint.id) {
+            if endpoint.id.is_empty() {
+                continue;
+            }
+            if let Some(entry) = history.iter_mut().find(|h| h.id == endpoint.id) {
+                if entry.last_name.is_empty() {
+                    entry.last_name.clone_from(&endpoint.name);
+                }
+            } else {
                 history.push(SubscriptionIdentity {
                     id: endpoint.id.clone(),
                     name_hash: name_hash(&endpoint.name),
                     fingerprint: fingerprint(&endpoint.url)?,
+                    last_name: endpoint.name.clone(),
                 });
             }
         }
@@ -229,6 +237,7 @@ pub(crate) fn reconcile_catalog_reserved(
             id: id.clone(),
             name_hash: names[index].clone(),
             fingerprint: fingerprints[index].clone(),
+            last_name: endpoint.name.clone(),
         };
         if let Some(old) = history.iter_mut().find(|h| h.id == id) {
             *old = entry;

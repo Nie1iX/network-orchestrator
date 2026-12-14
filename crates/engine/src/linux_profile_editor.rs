@@ -67,19 +67,19 @@ impl ProfileService {
             return Ok((candidate, None));
         }
         let endpoints = self.endpoints(stored)?;
-        let lookup = |key: &str| -> Result<usize, String> {
+        let find_endpoint = |key: &str| -> Result<Option<usize>, String> {
             let mut matches = endpoints
                 .iter()
                 .enumerate()
                 .filter(|(_, endpoint)| endpoint.id == key);
-            let index = matches
-                .next()
-                .map(|(i, _)| i)
-                .ok_or("A referenced endpoint is missing")?;
+            let index = matches.next().map(|(i, _)| i);
             if matches.next().is_some() {
                 return Err("A referenced endpoint is ambiguous".into());
             }
             Ok(index)
+        };
+        let lookup = |key: &str| -> Result<usize, String> {
+            find_endpoint(key)?.ok_or_else(|| "A referenced endpoint is missing".into())
         };
         let mut base = None;
         if let Some(meta) = &mut candidate.subscription {
@@ -131,8 +131,18 @@ impl ProfileService {
             lookup(&check.endpoint_key)?;
         }
         for exit in &candidate.xray_proxy_exits {
+            let previous = stored.xray_proxy_exits.iter().find(|saved| {
+                saved.name == exit.name
+                    && std::mem::discriminant(&saved.target) == std::mem::discriminant(&exit.target)
+            });
             for key in exit.target.endpoint_keys() {
-                lookup(key)?;
+                // A retained key still fails closed at runtime. Reject new bindings
+                // to it, but let users save other changes while the node is absent.
+                if find_endpoint(key)?.is_none()
+                    && !previous.is_some_and(|saved| saved.target.endpoint_keys().contains(key))
+                {
+                    return Err("A referenced endpoint is missing".into());
+                }
             }
         }
         if let Some(key) = &candidate.xray_dns.outbound_key {
@@ -393,6 +403,12 @@ mod tests {
                 net_manager_core::daemon_protocol::method::OWNED_LIST => {
                     Ok(json!({"owners":[{"owner":"example","state":"applied","resources":[]}]}))
                 }
+                net_manager_core::daemon_protocol::method::XRAY_STATUS => Ok(
+                    json!({"profileId":"example","state":"stopped","interfaceName":"nxray1","dnsApplied":false,"ipv4Covered":false,"ipv6Covered":false,"rxBytes":null,"txBytes":null}),
+                ),
+                net_manager_core::daemon_protocol::method::XRAY_VALIDATE => {
+                    Ok(json!({"valid":true,"issues":[]}))
+                }
                 _ => panic!("unexpected daemon mutation: {method}"),
             }
         }
@@ -468,6 +484,80 @@ mod tests {
             .unwrap()
             .iter()
             .all(|call| call == net_manager_core::daemon_protocol::method::OWNED_LIST));
+    }
+
+    #[test]
+    fn editor_saves_routes_with_a_retained_missing_named_exit_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = std::sync::Arc::new(RecordingDaemon(std::sync::Mutex::new(Vec::new())));
+        let service = ProfileService::new(
+            dir.path().to_path_buf(),
+            LinuxEngine::with_privileged(daemon.clone()),
+        );
+        let live =
+            "vless://11111111-2222-3333-4444-555555555555@first.test:443?security=none#Primary";
+        let lost =
+            "vless://11111111-2222-3333-4444-555555555555@second.test:443?security=none#Old exit";
+        subscription::import_body(
+            &service.vault(),
+            &service.store(),
+            &subscription::SubscriptionImport {
+                id: "example",
+                url: "https://example.test/list",
+                hwid: "",
+                name: "Example",
+                refresh_interval_minutes: None,
+            },
+            &format!("{live}\n{lost}"),
+            subscription::ResponseMeta::default(),
+            XrayMode::Tun,
+            |_| true,
+        )
+        .unwrap();
+        let endpoints = service
+            .vault()
+            .read_subscription_endpoints("example")
+            .unwrap();
+        let missing = &endpoints[1].id;
+        let target = json!({"kind":"pool","endpointKeys":[endpoints[0].id, missing]});
+        service
+            .store()
+            .update_profile("example", |profile| {
+                profile.xray_proxy_exits =
+                    serde_json::from_value(json!([{"name":"work","target":target}])).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        service
+            .vault()
+            .store_subscription_endpoints("example", &endpoints[..1])
+            .unwrap();
+        let before = service.get_document("example").unwrap();
+        assert!(before
+            .endpoints
+            .iter()
+            .any(|entry| entry.key == *missing && entry.name == "Old exit" && entry.is_missing));
+        let mut draft = before.document.clone();
+        let rule = json!({"selectors":["domain:example.test"],"target":{"kind":"block"}});
+        draft["profile"]["routing"]["user"] = json!([rule]);
+        let saved = service
+            .save_document("example", draft, &before.revision)
+            .unwrap();
+        assert_eq!(saved.document["profile"]["routing"]["user"], json!([rule]));
+        assert_eq!(
+            saved.document["profile"]["xrayProxyExits"][0]["target"],
+            target
+        );
+        let mut invalid = saved.document.clone();
+        invalid["profile"]["xrayProxyExits"][0]["name"] = json!("new-exit");
+        let preview = service
+            .preview_document("example", invalid, &saved.revision)
+            .unwrap();
+        assert!(!preview.valid);
+        assert!(preview
+            .issues
+            .iter()
+            .any(|issue| issue.message == "A referenced endpoint is missing"));
     }
 
     #[test]
