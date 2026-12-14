@@ -4,8 +4,6 @@ import Page from "./Page";
 import IntentsPanel from "./IntentsPanel";
 import PanelBoundary from "./PanelBoundary";
 import NetworkScheme from "./NetworkScheme";
-import type { NetworkEditorState } from "../profileEditing";
-import { confirm } from "@tauri-apps/plugin-dialog";
 import RouteMap from "./RouteMap";
 import RouteTable from "./RouteTable";
 import SystemTables from "./SystemTables";
@@ -22,24 +20,12 @@ const DIAGNOSTICS: { id: RouteTab; labelKey: TranslationKey }[] = [
   { id: "system", labelKey: "routes.system" },
 ];
 
-export default function RouteView({ focusProfileId, onFocusProfile, onEditorState }: {
-  focusProfileId: string | null;
-  onFocusProfile: (id: string | null) => void;
-  onEditorState: (state: NetworkEditorState) => void;
-}) {
+export default function RouteView() {
   const t = useT();
   const prefs = useRoutesPrefs();
-  const [tab, setTab] = useState<RouteTab>(focusProfileId ? "flow" : "overview");
+  const [tab, setTab] = useState<RouteTab>("overview");
   const inDiagnostics = tab !== "overview";
   const showLookup = inDiagnostics && tab !== "flow";
-  const [schemeState, setSchemeState] = useState<NetworkEditorState>({ dirty: false, busy: false });
-  const schemeChanged = useCallback((state: NetworkEditorState) => { setSchemeState(state); onEditorState(state); }, [onEditorState]);
-  useEffect(() => { if (focusProfileId) setTab("flow"); }, [focusProfileId]);
-  const changeView = async (next: RouteTab) => {
-    if (next === tab || schemeState.busy) return;
-    if (tab === "flow" && schemeState.dirty && !await confirm(tr("Discard unsaved profile changes?"), { kind: "warning" })) return;
-    setTab(next);
-  };
   const [map, setMap] = useState<RouteMapData | null>(null);
   const [lookupDest, setLookupDest] = useState("");
   const [lookupResult, setLookupResult] = useState<RouteLookupResult | null>(
@@ -95,11 +81,11 @@ export default function RouteView({ focusProfileId, onFocusProfile, onEditorStat
         <h2>{t("routes.title")}</h2>
         <nav className="route-tabs" aria-label={t("routes.viewsAria")}>
           <button type="button" className={`route-tab ${!inDiagnostics ? "active" : ""}`}
-            aria-pressed={!inDiagnostics} onClick={() => { void changeView("overview"); }}>
+            aria-pressed={!inDiagnostics} onClick={() => setTab("overview")}>
             {tr("Overview")}
           </button>
           <button type="button" className={`route-tab ${inDiagnostics ? "active" : ""}`}
-            aria-pressed={inDiagnostics} onClick={() => { if (!inDiagnostics) void changeView("tree"); }}>
+            aria-pressed={inDiagnostics} onClick={() => { if (!inDiagnostics) setTab("tree"); }}>
             {t("detail.diagnostics")}
           </button>
         </nav>
@@ -177,7 +163,7 @@ export default function RouteView({ focusProfileId, onFocusProfile, onEditorStat
       {inDiagnostics && <nav className="route-tabs" aria-label={t("routes.diagnosticViews")}>
         {DIAGNOSTICS.map(({ id, labelKey }) => (
           <button key={id} type="button" className={`route-tab ${tab === id ? "active" : ""}`}
-            aria-pressed={tab === id} onClick={() => { void changeView(id); }}>
+            aria-pressed={tab === id} onClick={() => setTab(id)}>
             {t(labelKey)}
           </button>
         ))}
@@ -224,7 +210,7 @@ export default function RouteView({ focusProfileId, onFocusProfile, onEditorStat
       <div className="route-tab-content">
         <PanelBoundary key={tab}>
           {tab === "overview" && <IntentsPanel hideIpv6={prefs.hideIpv6} />}
-          {tab === "flow" && <NetworkScheme focusProfileId={focusProfileId} onFocusProfile={onFocusProfile} onEditorState={schemeChanged} />}
+          {tab === "flow" && <NetworkScheme />}
           {tab === "tree" && (
             <RouteMap
               hideIpv6={prefs.hideIpv6}

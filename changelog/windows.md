@@ -12,13 +12,14 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ### Added
 
-- Change a subscription URL from the Xray connection menu without re-importing
-  the profile or reconnecting.
+- Change a subscription URL in **Edit profile → Subscription** without
+  re-importing the Xray profile or reconnecting.
 
 ### Changed
 
 - Open Routes on a compact interface overview. Find the network scheme and
   detailed route views under Diagnostics.
+- Find subscription details, servers, and routing in separate profile sections.
 
 ### Fixed
 

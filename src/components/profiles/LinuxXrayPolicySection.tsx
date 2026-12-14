@@ -56,7 +56,7 @@ export default function LinuxXrayPolicySection({
   const toast = useToast();
   const savedPool = profile.subscription?.nodePool ?? null;
   const [operation, setOperation] = useState<Operation | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ operation: Operation; message: string } | null>(null);
   const [reconnect, setReconnect] = useState(false);
   const [editing, setEditing] = useState(false);
   const [enabled, setEnabled] = useState(savedPool !== null);
@@ -102,7 +102,7 @@ export default function LinuxXrayPolicySection({
     try {
       await work();
     } catch (failure) {
-      setError(String(failure));
+      setError({ operation: next, message: String(failure) });
     } finally {
       setOperation(null);
       onBusyChange(false);
@@ -218,21 +218,27 @@ export default function LinuxXrayPolicySection({
   });
 
   const preview = migration?.preview;
+  const feedbackOperation = operation ?? error?.operation;
+  const importFeedback = feedbackOperation === "preview" || feedbackOperation === "apply";
+  const feedback = operation ? (
+    <div className="runtime-notice" role="status">
+      <SpinnerIcon size={12} /> {t("Working…")}
+    </div>
+  ) : error && !migration ? (
+    <div className="save-notice" role="alert">{error.message}</div>
+  ) : null;
 
   return (
-    <div className="interface-section">
+    <>
       {profile.subscription && (
-        <>
-          <span className="section-label">{t("Backup pool")}</span>
-          <div className="runtime-notice">{t("Rebuild and exit verification start temporary local Xray processes and contact external country services through each candidate. No host routes are changed. Enabled pools are also rebuilt after subscription refresh. Server names are not country proof.")}</div>
-          {row("Pool", savedPool
-            ? t("{count} saved members", {
-                count: profile.subscription.poolKeys?.length ?? 0,
-              })
-            : t("common.off"))}
+        <div className="profile-detail-section">
+          <h3>{t("Backup pool")}</h3>
+          <span className="profile-detail-hint">{t("Extra backup nodes for the default route, tried after manual backups. Not used for pinned traffic.")}</span>
+          {!savedPool && row("Status", t("common.off"))}
           {savedPool && (
             <>
-              <span className="row-hint">
+              <h4>{t("Filters")}</h4>
+              <span className="profile-detail-hint">
                 {t(savedPool.verifyExitCountry
                   ? "Members require real exit-country verification." : "Name matching only; exit country is not verified.")}
               </span>
@@ -244,14 +250,14 @@ export default function LinuxXrayPolicySection({
                   </li>
                 ))}
               </ul>
-              <ul className="profile-route-list">
-                {(profile.subscription.poolKeys ?? []).map((member) => (
-                  <li key={member.key}>
-                    <span>{nameOf(member.key)} · </span>
-                    <span>{t("pool member")}</span>
-                  </li>
-                ))}
-              </ul>
+              <h4>{t("Pool members")} · {profile.subscription.poolKeys?.length ?? 0}</h4>
+              {!!profile.subscription.poolKeys?.length && (
+                <ul className="profile-route-list">
+                  {profile.subscription.poolKeys.map((member) => (
+                    <li key={member.key}>{nameOf(member.key)}</li>
+                  ))}
+                </ul>
+              )}
             </>
           )}
           <div className="pinned-add">
@@ -265,8 +271,6 @@ export default function LinuxXrayPolicySection({
               onClick={() => void clear()}>
               {t("common.clear")}
             </button>
-          </div>
-          <div className="pinned-add">
             <button type="button" className="btn-sm"
               disabled={blocked || !savedPool} onClick={() => void rebuild()}>
               {t("Rebuild pool")}
@@ -276,6 +280,11 @@ export default function LinuxXrayPolicySection({
               {t("Verify exit countries")}
             </button>
           </div>
+          <span className="profile-detail-hint">{t("Exit-country checks contact external services through the tested nodes.")}</span>
+          <details className="profile-detail-help">
+            <summary>{t("How the pool works")}</summary>
+            <p>{t("Rebuild and exit verification start temporary local Xray processes and contact external country services through each candidate. No host routes are changed. Enabled pools are also rebuilt after subscription refresh. Server names are not country proof.")}</p>
+          </details>
 
           {editing && (
             <div className="profile-tun-fields">
@@ -373,7 +382,7 @@ export default function LinuxXrayPolicySection({
           )}
           {checks && (
             <>
-              <span className="section-label">{t("Verify exit countries")}</span>
+              <h4>{t("Verify exit countries")}</h4>
               {checks.length === 0 && (
                 <div className="runtime-notice">{t("No verification results were returned.")}</div>
               )}
@@ -392,7 +401,11 @@ export default function LinuxXrayPolicySection({
               </ul>
             </>
           )}
-        </>
+          {!importFeedback && feedback}
+          {reconnect && !stopped && (
+            <div className="runtime-notice">{t("detail.applyOnReconnect")}</div>
+          )}
+        </div>
       )}
       {profile.subscription && (
         <ServiceChecksSection profile={profile} status={status} endpoints={endpoints}
@@ -400,19 +413,9 @@ export default function LinuxXrayPolicySection({
           onBusyChange={(next) => { setServiceBusy(next); onBusyChange(next); }} />
       )}
 
-      <span className="section-label">{t("Import local Xray policy")}</span>
-      <span className="row-hint">{t("Choose a local Xray JSON file. Preview reads it without changing the source or starting a tunnel. Unsupported semantics block apply. No raw config or credentials are displayed.")}</span>
-      {!stopped && (
-        <span className="row-hint">{t("Disconnect this profile before previewing or applying policy.")}</span>
-      )}
-      <button type="button" className="btn-sm"
-        disabled={blocked || !stopped} onClick={() => void choose()}>
-        {t("Choose file and preview")}
-      </button>
-
       {(watchdog || (profile.xrayMode === "tun" && status.state === "running")) && (
-        <div className="interface-section">
-          <span className="section-label">{t("Recovery diagnostics")}</span>
+        <div className="profile-detail-section">
+          <h3>{t("Recovery diagnostics")}</h3>
           {!watchdog ? (
             <span className="row-hint">{t("The core has not provided recovery diagnostics.")}</span>
           ) : (
@@ -446,17 +449,23 @@ export default function LinuxXrayPolicySection({
         </div>
       )}
 
-      {operation && (
-        <div className="runtime-notice" role="status">
-          <SpinnerIcon size={12} /> {t("Working…")}
-        </div>
-      )}
-      {reconnect && !stopped && (
-        <div className="runtime-notice">{t("detail.applyOnReconnect")}</div>
-      )}
-      {error && !migration && (
-        <div className="save-notice" role="alert">{error}</div>
-      )}
+      <div className="profile-detail-section">
+        <h3>{t("Advanced")}</h3>
+        <details className="profile-detail-help">
+          <summary>{t("Import local Xray policy")}</summary>
+          <div className="interface-section">
+            <p>{t("Choose a local Xray JSON file. Preview reads it without changing the source or starting a tunnel. Unsupported semantics block apply. No raw config or credentials are displayed.")}</p>
+            {!stopped && (
+              <span>{t("Disconnect this profile before previewing or applying policy.")}</span>
+            )}
+            <button type="button" className="btn-sm"
+              disabled={blocked || !stopped} onClick={() => void choose()}>
+              {t("Choose file and preview")}
+            </button>
+          </div>
+        </details>
+        {importFeedback && feedback}
+      </div>
 
       {migration && preview && createPortal(
         <Modal open={true} title={t("Import local Xray policy")}
@@ -516,10 +525,10 @@ export default function LinuxXrayPolicySection({
           {!stopped && (
             <div className="runtime-notice">{t("Disconnect this profile before previewing or applying policy.")}</div>
           )}
-          {error && <div className="save-notice" role="alert">{error}</div>}
+          {importFeedback && error && <div className="save-notice" role="alert">{error.message}</div>}
         </Modal>,
         document.body,
       )}
-    </div>
+    </>
   );
 }

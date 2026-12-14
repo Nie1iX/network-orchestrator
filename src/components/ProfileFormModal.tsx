@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { confirm, open as openDialog } from "@tauri-apps/plugin-dialog";
 import Modal from "./Modal";
+import { useToast } from "./ui/Toast";
 import {
   AnalyzedRoute,
   HappRoutingImport,
@@ -221,17 +222,19 @@ export function editFormState(profile: Profile, revision: string): ProfileFormSt
 interface ProfileFormModalProps {
   open: boolean;
   editing: ProfileFormState | null;
+  subscriptionOnly: boolean;
   interfaces: NetworkInterface[];
   onClose: () => void;
   onSaved: (profiles: Profile[], inspection: ProfileInspection | null) => void;
   onError: (message: string) => void;
 }
 
-type FormTab = "general" | "connection" | "routing";
+type FormTab = "general" | "connection" | "routing" | "subscription";
 
 export default function ProfileFormModal({
   open,
   editing,
+  subscriptionOnly,
   interfaces,
   onClose,
   onSaved,
@@ -255,7 +258,11 @@ export default function ProfileFormModal({
   const [routeCheckBusy, setRouteCheckBusy] = useState(false);
   const [routeCheckResult, setRouteCheckResult] = useState<RouteCheckResult | null>(null);
   const [routeCheckError, setRouteCheckError] = useState<string | null>(null);
-  const [tab, setTab] = useState<FormTab>("general");
+  const [selectedTab, setTab] = useState<FormTab>("general");
+  const tab = subscriptionOnly ? "subscription" : selectedTab;
+  const [subscriptionUrl, setSubscriptionUrl] = useState("");
+  const [subscriptionError, setSubscriptionError] = useState<string | null>(null);
+  const toast = useToast();
   const [mihomoGroups, setMihomoGroups] = useState<MihomoGroupInfo[]>([]);
   const [mihomoGroupsError, setMihomoGroupsError] = useState<string | null>(null);
   const tr = useT();
@@ -264,6 +271,8 @@ export default function ProfileFormModal({
     if (open) {
       setForm(editing);
       setFormError(null);
+      setSubscriptionUrl("");
+      setSubscriptionError(null);
       setBulkCidrs("");
       setBulkOpen(false);
       setHappPayload("");
@@ -280,17 +289,48 @@ export default function ProfileFormModal({
   useEffect(() => {
     setMihomoGroups([]);
     setMihomoGroupsError(null);
-    if (!open || !editing || editing.isNew || editing.backend !== "mihomo") return;
+    if (!open || subscriptionOnly || !editing || editing.isNew || editing.backend !== "mihomo") return;
     let cancelled = false;
     invoke<MihomoGroupInfo[]>("get_mihomo_groups", { id: editing.id }).then(
       (groups) => { if (!cancelled) setMihomoGroups(groups); },
       (error) => { if (!cancelled) setMihomoGroupsError(String(error)); },
     );
     return () => { cancelled = true; };
-  }, [open, editing?.id, editing?.backend, editing?.isNew]);
+  }, [open, subscriptionOnly, editing?.id, editing?.backend, editing?.isNew]);
 
   const current = form ?? editing;
   if (!current) return null;
+
+  const canChangeSubscriptionUrl = Boolean(editing?.subscription && (editing.backend === "xray" || editing.backend === "mihomo"));
+  const close = () => { if (!saving) onClose(); };
+  const changeTab = async (next: FormTab) => {
+    if (next === tab || saving) return;
+    if (tab === "subscription" && subscriptionUrl.trim()) {
+      if (!await confirm(tr("Discard the unsaved subscription URL?"), { kind: "warning" })) return;
+      setSubscriptionUrl("");
+      setSubscriptionError(null);
+    }
+    setTab(next);
+  };
+  const saveSubscriptionUrl = async () => {
+    if (saving || !canChangeSubscriptionUrl || !subscriptionUrl.trim()) return;
+    setSaving(true);
+    setSubscriptionError(null);
+    try {
+      if (current !== editing && !await confirm(tr("Discard other unsaved profile changes and save only the subscription URL?"), { kind: "warning" })) return;
+      await invoke("set_subscription_url", { id: current.id, url: subscriptionUrl });
+      toast("info", tr("detail.subscriptionUrlSaved"));
+      setSubscriptionUrl("");
+      onClose();
+    } catch (failure) {
+      // Only a known validation message is safe to show for a sensitive field.
+      const invalid = "Enter a valid HTTP or HTTPS subscription URL";
+      const message = failure instanceof Error ? failure.message : String(failure);
+      setSubscriptionError(tr(message === invalid ? invalid : "detail.subscriptionUrlFailed"));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const targetable = interfaces.filter((i) => i.category !== "filter");
   const systemProxyAvailable =
@@ -675,30 +715,32 @@ export default function ProfileFormModal({
     <Modal
       open={open}
       title={current.isNew ? tr("form.newTitle") : tr("form.editTitle")}
-      onClose={onClose}
+      onClose={close}
       footer={
         <>
-          <button type="button" onClick={onClose} disabled={saving}>
+          <button type="button" onClick={close} disabled={saving}>
             {tr("common.cancel")}
           </button>
           <button
-            type="button"
+            type={tab === "subscription" ? "submit" : "button"}
+            form={tab === "subscription" ? "subscription-url-form" : undefined}
             className="btn-primary"
-            onClick={save}
-            disabled={saving}
+            onClick={tab === "subscription" ? undefined : save}
+            disabled={saving || tab === "subscription" && (!canChangeSubscriptionUrl || !subscriptionUrl.trim())}
           >
-            {saving ? tr("common.saving") : tr("common.save")}
+            {saving ? tr("common.saving") : tab === "subscription" ? tr("Save subscription URL") : tr("common.save")}
           </button>
         </>
       }
     >
-      <div className="modal-tabs" role="tablist" aria-label={tr("form.tabsAria")}>
+      {!subscriptionOnly && <div className="modal-tabs profile-settings-tabs" role="tablist" aria-label={tr("form.tabsAria")}>
         <button
           type="button"
           role="tab"
           aria-selected={tab === "general"}
           className={`modal-tab ${tab === "general" ? "active" : ""}`}
-          onClick={() => setTab("general")}
+          disabled={saving}
+          onClick={() => void changeTab("general")}
         >
           {tr("form.tabGeneral")}
         </button>
@@ -707,7 +749,8 @@ export default function ProfileFormModal({
           role="tab"
           aria-selected={tab === "connection"}
           className={`modal-tab ${tab === "connection" ? "active" : ""}`}
-          onClick={() => setTab("connection")}
+          disabled={saving}
+          onClick={() => void changeTab("connection")}
         >
           {tr("form.tabConnection")}
         </button>
@@ -716,16 +759,45 @@ export default function ProfileFormModal({
           role="tab"
           aria-selected={tab === "routing"}
           className={`modal-tab ${tab === "routing" ? "active" : ""}`}
-          onClick={() => setTab("routing")}
+          disabled={saving}
+          onClick={() => void changeTab("routing")}
         >
           {tr("form.tabRouting")}
           {routingCount > 0 && (
             <span className="modal-tab-count">{routingCount}</span>
           )}
         </button>
-      </div>
+        {canChangeSubscriptionUrl && <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "subscription"}
+          aria-controls="subscription-url-form"
+          id="subscription-url-tab"
+          className={`modal-tab ${tab === "subscription" ? "active" : ""}`}
+          disabled={saving}
+          onClick={() => void changeTab("subscription")}
+        >
+          {tr("Subscription")}
+        </button>}
+      </div>}
 
-      {formError && <p className="error">{formError}</p>}
+      {tab !== "subscription" && formError && <p className="error">{formError}</p>}
+      {tab === "subscription" && canChangeSubscriptionUrl && (
+        <form id="subscription-url-form" className="profile-form" role={subscriptionOnly ? undefined : "tabpanel"}
+          aria-labelledby={subscriptionOnly ? undefined : "subscription-url-tab"} onSubmit={(event) => {
+          event.preventDefault();
+          void saveSubscriptionUrl();
+        }}>
+          {subscriptionOnly && <p className="row-hint">{tr("profiles.disableAlwaysOnEdit")}</p>}
+          <label>
+            {tr("Subscription URL")}
+            <input type="password" autoComplete="off" autoFocus required disabled={saving} value={subscriptionUrl}
+              onChange={(event) => setSubscriptionUrl(event.target.value)} aria-describedby="subscription-url-hint" />
+          </label>
+          <p id="subscription-url-hint" className="row-hint">{tr("detail.subscriptionUrlHint")}</p>
+          {subscriptionError && <p className="save-notice" role="alert">{subscriptionError}</p>}
+        </form>
+      )}
 
       {tab === "general" && (
       <div className="modal-tab-body" role="tabpanel">

@@ -33,7 +33,8 @@ import Page from "./Page";
 import ContextMenu from "./ui/ContextMenu";
 import ProfileDetail from "./profiles/ProfileDetail";
 import ProfileRow from "./profiles/ProfileRow";
-import SubscriptionUrlModal from "./profiles/SubscriptionUrlModal";
+import ProfileRoutingModal from "./profiles/ProfileRoutingModal";
+import type { NetworkEditorState } from "../profileEditing";
 import SetsBar from "./profiles/SetsBar";
 import {
   ConnectionSnippet,
@@ -176,7 +177,7 @@ let listCache: {
   inspections: Record<string, ProfileInspection>;
 } | null = null;
 
-export default function ProfileManager({ onOpenScheme }: { onOpenScheme: (id: string) => void }) {
+export default function ProfileManager({ onEditorState }: { onEditorState: (state: NetworkEditorState) => void }) {
   const caps = usePlatformCapabilities();
   const toast = useToast();
   const t = useT();
@@ -224,7 +225,7 @@ export default function ProfileManager({ onOpenScheme }: { onOpenScheme: (id: st
   >({});
   const [switching, setSwitching] = useState<string | null>(null);
   const [refreshingSubscription, setRefreshingSubscription] = useState<string | null>(null);
-  const [subscriptionUrlId, setSubscriptionUrlId] = useState<string | null>(null);
+  const [routingProfile, setRoutingProfile] = useState<Profile | null>(null);
   const [settingRefreshInterval, setSettingRefreshInterval] = useState<string | null>(null);
   const [openVpnCredentialProfile, setOpenVpnCredentialProfile] = useState<Profile | null>(null);
   const [measuringEndpoints, setMeasuringEndpoints] = useState<Set<string>>(
@@ -1322,7 +1323,8 @@ export default function ProfileManager({ onOpenScheme }: { onOpenScheme: (id: st
   };
 
   const openEdit = async (profile: Profile) => {
-    if (alwaysOn?.profiles.some((item) => item.profileId === profile.id)) {
+    if (alwaysOn?.profiles.some((item) => item.profileId === profile.id) &&
+        !(profile.subscription && (profile.backend === "xray" || profile.backend === "mihomo"))) {
       setError(t("profiles.disableAlwaysOnEdit"));
       return;
     }
@@ -2247,7 +2249,7 @@ export default function ProfileManager({ onOpenScheme }: { onOpenScheme: (id: st
               onConnect={() => void onConnect(selected)}
               onDisconnect={() => void onDisconnect(selected)}
               onEdit={() => openEdit(selected)}
-              onOpenDocument={() => onOpenScheme(selected.id)}
+              onOpenRouting={() => setRoutingProfile(selected)}
               onMoveUp={() =>
                 selGroup &&
                 moveProfileInGroup(selGroup.items, selected.id, -1)
@@ -2265,7 +2267,6 @@ export default function ProfileManager({ onOpenScheme }: { onOpenScheme: (id: st
               onRefreshSubscription={() =>
                 void onRefreshSubscription(selected)
               }
-              onChangeSubscriptionUrl={() => setSubscriptionUrlId(selected.id)}
               onDiagnose={() => void onDiagnose(selected)}
               onDelete={() => void onDelete(selected)}
               onSwitchEndpoint={(key) =>
@@ -2301,9 +2302,21 @@ export default function ProfileManager({ onOpenScheme }: { onOpenScheme: (id: st
       </div>
 
 
+      {routingProfile && (
+        <ProfileRoutingModal
+          profile={profiles.find((item) => item.id === routingProfile.id) ?? routingProfile}
+          status={statusFor(routingProfile.id)}
+          interfaces={interfaces}
+          onSaved={async () => { await refreshAll(); }}
+          onStateChange={onEditorState}
+          onClose={() => setRoutingProfile(null)}
+        />
+      )}
+
       <ProfileFormModal
         open={formOpen}
         editing={editing}
+        subscriptionOnly={!!editing && !!alwaysOn?.profiles.some((item) => item.profileId === editing.id)}
         interfaces={interfaces}
         onClose={() => {
           setFormOpen(false);
@@ -2344,13 +2357,6 @@ export default function ProfileManager({ onOpenScheme }: { onOpenScheme: (id: st
           y={ctxMenu.y}
           onClose={() => setCtxMenu(null)}
           items={ctxMenu.items}
-        />
-      )}
-
-      {subscriptionUrlId && (
-        <SubscriptionUrlModal
-          profileId={subscriptionUrlId}
-          onClose={() => setSubscriptionUrlId(null)}
         />
       )}
 

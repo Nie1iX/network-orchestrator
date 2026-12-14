@@ -172,14 +172,16 @@ test("canonical routing graph preserves layer order and supports in-place target
     { selectors: ["domain:work.test"], target: { kind: "block" } }, second,
   ] });
 });
-test("routing rows move within their layer and change layers without rewriting content", () => {
+test("moving a rule shifts intervening rules without changing their relative priority", () => {
   const first = { selectors: ["one"], target: { kind: "direct" } };
   const second = { selectors: ["two"], target: { kind: "block" } };
-  const source = document({ routing: { user: [first, second], base: [] } });
-  const moved = moveRoutingRule(source, "user", 0, 1);
-  assert.deepEqual(moved.profile.routing, { user: [second, first], base: [] });
+  const third = { selectors: ["three"], target: { kind: "proxy" } };
+  const source = document({ routing: { user: [first, second, third], base: [] } });
+  const moved = moveRoutingRule(source, "user", 0, 2);
+  assert.deepEqual(moved.profile.routing, { user: [second, third, first], base: [] });
+  assert.deepEqual(moveRoutingRule(moved, "user", 2, -2).profile.routing, source.profile.routing);
   const layered = changeRoutingRuleLayer(moved, "user", 0, "base");
-  assert.deepEqual(layered.profile.routing, { user: [first], base: [second] });
+  assert.deepEqual(layered.profile.routing, { user: [third, first], base: [second] });
   assert.deepEqual(changeRoutingRuleLayer(layered, "base", 0, "base").profile.routing, layered.profile.routing);
 });
 

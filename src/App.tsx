@@ -23,14 +23,12 @@ import "./App.css";
 function App() {
   const [tab, setTab] = useState<Tab>("profiles");
   const [activeCount, setActiveCount] = useState(0);
-  const [schemeFocus, setSchemeFocus] = useState<string | null>(null);
   const [networkEditorState, setNetworkEditorState] = useState<NetworkEditorState>({ dirty: false, busy: false });
   const changeTab = async (next: Tab) => {
     if (next === tab) return;
     if (networkEditorState.busy) { await message(tr("Wait for the current operation to finish.")); return; }
     if (networkEditorState.dirty && !await confirm(tr("Discard unsaved profile changes?"), { kind: "warning" })) return;
     setNetworkEditorState({ dirty: false, busy: false });
-    if (next === "routes") setSchemeFocus(null);
     setTab(next);
   };
   useEffect(() => {
@@ -94,9 +92,9 @@ function App() {
         <div className="app-layout">
           <NavRail tab={tab} setTab={(next) => { void changeTab(next); }} activeCount={activeCount} />
           <main className="content">
-            {tab === "profiles" && <ProfileManager onOpenScheme={(id) => { setSchemeFocus(id); setTab("routes"); }} />}
+            {tab === "profiles" && <ProfileManager onEditorState={setNetworkEditorState} />}
             {tab === "monitor" && <Monitor />}
-            {tab === "routes" && <RouteView focusProfileId={schemeFocus} onFocusProfile={setSchemeFocus} onEditorState={setNetworkEditorState} />}
+            {tab === "routes" && <RouteView />}
             {tab === "conditions" && <CondRules />}
             {tab === "network" && <InterfaceList />}
             {tab === "logs" && <Logs />}
