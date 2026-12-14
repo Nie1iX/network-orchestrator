@@ -9,30 +9,25 @@ host VPNs, routes, DNS or proxy settings.
   opening a kernel table. NetBird's `internal` DNS scope is separate from its
   IP prefix; the container bridge starts collapsed. Check the IPv6 and
   default-route filters, then open Diagnostics for the existing route views.
-- A profile's Nodes / JSON action still opens the Network scheme focused on
-  that connection, not a second modal editor.
-- On an Xray subscription, open **Profile actions → Change subscription URL**.
-  The old address is not displayed. Reject a `file:` URL and then save a new
-  HTTPS URL without reconnecting or replacing the cached servers. A profile
-  imported from a file does not offer this action.
-- In Setup, add a site/network and choose an output. Rewire a condition to a
-  different output on the canvas or through its inspector. Check the JSON:
-  native fields, unrelated values and protected references must be preserved.
-  Moving either card changes layout only; priority changes use explicit controls.
-- In Setup → List, compare By priority and By output. Output grouping must keep
-  the same JSON, with each row retaining its layer and position; Proxy, Direct
-  and Block are separate from pinned servers and interfaces. Switching to
-  List (including in Rules and JSON) unmounts the rule canvas. Verify that
-  reopening Setup remembers the rules view and list grouping.
-- Show only referenced outputs and the connection default. DNS settings are a
-  separate collapsed service, not an obligatory traffic hop.
+- Open **Profile actions → Routing rules** on an Xray profile. Expand a rule
+  inline to edit its condition or action. Drag a rule within its section or
+  use **Move up/down**; intervening rules must keep their relative priority.
+  System IP routes and DNS settings are separate. In **Advanced → Edit profile
+  JSON**, verify that unrelated fields and protected references are unchanged.
+- On an Xray or Mihomo subscription, open **Profile actions → Edit →
+  Subscription**. The old address is not displayed. Reject a `file:` URL and
+  save a new HTTPS URL without reconnecting or replacing cached servers. A
+  profile imported from a file does not offer a Subscription tab.
 - Check/save a draft without connecting. Applying a saved revision requires a
-  separate review/confirmation. Invalid JSON retains the last valid diagram and
-  disables diagram edits and saving. Canceling a navigation confirmation keeps
-  the draft; Applied mode must not discard it.
-- Enter a site or IP in the explanation panel. Typing and Enter may perform only
-  offline explanation or an IP-only kernel lookup, never DNS/HTTPS probes.
+  separate review and confirmation. Invalid JSON keeps the last valid list
+  visible but disables rule changes and saving. Dismissing the discard prompt
+  keeps the draft intact.
+- In the Xray editor, enter a site or IP to check the draft offline. Only a
+  certain match highlights a rule or the default. Changing the address or
+  drafting a different rule order must not leave the old rule highlighted.
   Earlier unresolved selectors must produce uncertainty, not a certain default.
+  In Diagnostics, typing can perform an IP-only kernel lookup, never DNS/HTTPS
+  probes.
 - Check current path is explicit and tests the running network, not the draft.
   Linux checks current proxy ownership/settings before using it; foreign/stale
   ownership is an error, never a silent direct fallback. Direct DNS resolves
@@ -40,34 +35,14 @@ host VPNs, routes, DNS or proxy settings.
   Proxy DNS is remote and is not labeled as an observed local DNS success.
   HTTPS HEAD does not follow redirects or read bodies; a response proves
   transport/TLS reachability, not application health.
-- Applied mode shows observed kernel prefixes/interfaces and service state.
+- In **Routes → Diagnostics → Network scheme**, selecting a connection lets
+  you inspect it without opening an editor. Applied mode shows observed
+  kernel prefixes, interfaces and service state.
   Predicted routes are not evidence of installed routes or measured traffic.
   An unknown running revision must remain unknown.
 - Native Mihomo rules remain in their native configuration. The semantic editor
   must not add unsupported Xray domain fields to a Mihomo profile. Offline Xray
   explanation and current-path probing report unsupported on other platforms.
-
-Verified in the browser sandbox: profile-to-scheme navigation, literal URL rule
-creation, pointer rewiring and native rule-kind conversion, protected-reference
-preservation, invalid-JSON recovery, canceled navigation and explicit discard,
-save without connection changes, separate apply review, and explicit-only probes.
-Observed-prefix views keep the physical interface distinct from static profiles.
-Light/dark desktop and 960px layouts were inspected without page-level horizontal
-overflow; a held card remained 240×72 CSS pixels at DPR 1.25.
-The drag-performance fixture (36 conditions, 300 subscription choices) measured
-40 pointer moves before/after direct wire geometry: DOM rectangle reads fell from
-2,960 to zero and canvas commits from 80 to 40. Condition/output wire attachment,
-fixed card sizes and pointer rewiring were checked in Chromium; this is not a
-native WebKit frame-time guarantee.
-
-The production frontend build, frontend tests, version checks, workspace format,
-check and strict Clippy passed on Linux. Workspace Rust tests passed with
-`--test-threads=1`; the default parallel run still failed in the shared-runtime
-tests `crash_releases_flock_but_retains_unrestored_cross_root_claim` and
-`helper_transport_activation_survives_frontend_and_user_owner_exit`. This is not
-an unqualified parallel quality-gate pass. Native tunnel/proxy operations and
-macOS/Windows runtime behavior were not exercised by the browser verification.
-
 
 ## Linux in-app menus
 

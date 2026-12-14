@@ -51,14 +51,15 @@ export const DOMAIN_TARGET_LABEL_KEYS: Record<
   direct: "rules.direct",
 };
 
-function countPolicyRules(
-  rules: RoutingRule[],
-  target?: DomainRouteTarget,
-): number {
-  return rules
-    .filter((rule) => target === undefined || rule.target.kind === target)
-    .flatMap((rule) => rule.selectors)
-    .filter((selector) => !selector.trimStart().startsWith("#")).length;
+function countPolicyRules(rules: RoutingRule[], target: DomainRouteTarget): number {
+  let count = 0;
+  for (const rule of rules) {
+    if (rule.target.kind !== target) continue;
+    for (const selector of rule.selectors) {
+      if (!selector.trimStart().startsWith("#")) count++;
+    }
+  }
+  return count;
 }
 
 /** Same thresholds as the native client: <300 ms good, <800 ms fair. */
@@ -100,13 +101,12 @@ interface ProfileDetailProps {
   onConnect: () => void;
   onDisconnect: () => void;
   onEdit: () => void;
-  onOpenDocument: () => void;
+  onOpenRouting: () => void;
   onMoveUp: () => void;
   onMoveDown: () => void;
   onToggleAlwaysOn: (kind: AlwaysOnKind, enrolled: boolean) => void;
   onCredentials: () => void;
   onRefreshSubscription: () => void;
-  onChangeSubscriptionUrl: () => void;
   onDiagnose: () => void;
   onDelete: () => void;
   onSwitchEndpoint: (key: string) => void;
@@ -150,13 +150,12 @@ export default function ProfileDetail({
   onConnect,
   onDisconnect,
   onEdit,
-  onOpenDocument,
+  onOpenRouting,
   onMoveUp,
   onMoveDown,
   onToggleAlwaysOn,
   onCredentials,
   onRefreshSubscription,
-  onChangeSubscriptionUrl,
   onDiagnose,
   onDelete,
   onSwitchEndpoint,
@@ -187,8 +186,12 @@ export default function ProfileDetail({
     (alwaysOnKind !== "staticRoutes" ||
       (profile.interfaceName.length > 0 && profile.routes.length > 0));
   const rules = [...profile.routing.user, ...profile.routing.base];
-  const ruleCount = countPolicyRules(rules);
-  const detailCount = profile.routes.length + ruleCount;
+  const ruleSummary = (["block", "proxy", "direct"] as const)
+    .map((target) => ({ target, count: countPolicyRules(rules, target) }))
+    .filter(({ count }) => count > 0)
+    .map(({ target, count }) => `${t(DOMAIN_TARGET_LABEL_KEYS[target])} ${count}`)
+    .join(" · ");
+  const isLinuxXray = os === "linux" && profile.backend === "xray";
   const isWireGuard = profile.backend === "wireGuard";
   const showConfig =
     isWireGuard || profile.backend === "openVpn";
@@ -338,6 +341,11 @@ export default function ProfileDetail({
           title={t("detail.actions")}
           items={[
             { label: t("common.edit"), onClick: onEdit, disabled: isBusy },
+            ...(os === "linux" ? [{
+              label: tr("Routing rules"),
+              onClick: onOpenRouting,
+              disabled: isBusy,
+            }] : []),
             {
               label: t("detail.moveUp"),
               onClick: onMoveUp,
@@ -386,13 +394,6 @@ export default function ProfileDetail({
                   },
                 ]
               : []),
-            ...(profile.subscription && (profile.backend === "xray" || profile.backend === "mihomo")
-              ? [{
-                  label: t("detail.changeSubscriptionUrl"),
-                  onClick: onChangeSubscriptionUrl,
-                  disabled: refreshingSubscription || switching || isBusy,
-                }]
-              : []),
             {
               label: diagBusy ? t("detail.runningDiag") : t("detail.diagnostics"),
               onClick: onDiagnose,
@@ -409,7 +410,6 @@ export default function ProfileDetail({
       </div>
 
       <div className="profile-detail-body">
-        {os === "linux" && <button type="button" className="btn-sm profile-document-entry" onClick={onOpenDocument} disabled={isBusy}>{tr("Nodes / JSON")}</button>}
         {connectionFailure && (
           <div className="save-notice" role="alert">
             <div className="diagnostics-head">
@@ -458,8 +458,8 @@ export default function ProfileDetail({
           configEndpoints.length > 0 ||
           configRoutes.length > 0 ||
           peers.length > 0) && (
-          <div className="interface-section">
-            <span className="section-label">{t("detail.tunnelConfig")}</span>
+          <div className="profile-detail-section">
+            <h3>{t("detail.tunnelConfig")}</h3>
             {configDetails.map((d, i) => (
               <div className="interface-row" key={i}>
                 <span className="row-label">
@@ -552,45 +552,41 @@ export default function ProfileDetail({
               </button>
             </div>
           )}
-        {profile.subscription && (
-          <div className="interface-row">
-            <span className="row-label">{t("detail.autoRefresh")}</span>
-            <span className="row-value">
-              <select
-                value={profile.subscription.refreshIntervalMinutes ?? ""}
-                onChange={(event) =>
-                  onSetRefreshInterval(
-                    event.target.value ? Number(event.target.value) : null,
-                  )
-                }
-                disabled={settingRefreshInterval || isBusy}
-              >
-                <option value="">{t("common.off")}</option>
-                <option value="15">{t("detail.every15")}</option>
-                <option value="60">{t("detail.everyHour")}</option>
-                <option value="360">{t("detail.every6h")}</option>
-              </select>
-              {subscription?.updateIntervalHours &&
-                subscription.refreshIntervalMinutes === null && (
-                  <span className="row-hint">
-                    {t("detail.providerInterval", {
-                      hours: subscription.updateIntervalHours,
-                    })}
-                  </span>
-                )}
-            </span>
-          </div>
-        )}
-
-        {(detailCount > 0 ||
-          profile.subscription !== null ||
-          (profile.backend === "xray" && profile.privateLanDirect) ||
-          profile.useSystemProxy) && (
-          <div className="connection-card-details">
-            {subscription?.announce && (
+        {subscription && (
+          <div className="profile-detail-section">
+            <h3>{tr("Subscription")}</h3>
+            <div className="interface-row">
+              <span className="row-label">{t("detail.autoRefresh")}</span>
+              <span className="row-value">
+                <select
+                  aria-label={t("detail.autoRefresh")}
+                  value={subscription.refreshIntervalMinutes ?? ""}
+                  onChange={(event) =>
+                    onSetRefreshInterval(
+                      event.target.value ? Number(event.target.value) : null,
+                    )
+                  }
+                  disabled={settingRefreshInterval || isBusy}
+                >
+                  <option value="">{t("common.off")}</option>
+                  <option value="15">{t("detail.every15")}</option>
+                  <option value="60">{t("detail.everyHour")}</option>
+                  <option value="360">{t("detail.every6h")}</option>
+                </select>
+                {subscription.updateIntervalHours &&
+                  subscription.refreshIntervalMinutes === null && (
+                    <span className="row-hint">
+                      {t("detail.providerInterval", {
+                        hours: subscription.updateIntervalHours,
+                      })}
+                    </span>
+                  )}
+              </span>
+            </div>
+            {subscription.announce && (
               <div className="sub-announce">{subscription.announce}</div>
             )}
-            {(subscription?.supportUrl || subscription?.webPageUrl) && (
+            {(subscription.supportUrl || subscription.webPageUrl) && (
               <div className="sub-links">
                 {subscription?.webPageUrl && (
                   <button
@@ -612,15 +608,15 @@ export default function ProfileDetail({
                 )}
               </div>
             )}
-            {(profile.subscription?.providerTitle ?? endpointDisplay?.provider) && (
+            {(subscription.providerTitle ?? endpointDisplay?.provider) && (
               <div className="interface-row">
                 <span className="row-label">{t("detail.provider")}</span>
                 <span className="row-value">
-                  {profile.subscription?.providerTitle ?? endpointDisplay?.provider}
+                  {subscription.providerTitle ?? endpointDisplay?.provider}
                 </span>
               </div>
             )}
-            {subscription?.userInfo && (
+            {subscription.userInfo && (
               <div className="interface-row">
                 <span className="row-label">{t("detail.traffic")}</span>
                 <span className="row-value">
@@ -638,7 +634,7 @@ export default function ProfileDetail({
                 </span>
               </div>
             )}
-            {subscription?.userInfo?.expiresAtUnix != null && (
+            {subscription.userInfo?.expiresAtUnix != null && (
               <div className="interface-row">
                 <span className="row-label">{t("detail.expires")}</span>
                 <span className="row-value">
@@ -654,7 +650,7 @@ export default function ProfileDetail({
                 </span>
               </div>
             )}
-            {subscription && subscription.skippedProtocols.length > 0 && (
+            {subscription.skippedProtocols.length > 0 && (
               <div className="interface-row">
                 <span className="row-label">{t("detail.unsupported")}</span>
                 <span className="row-value">
@@ -664,94 +660,32 @@ export default function ProfileDetail({
                 </span>
               </div>
             )}
-            {profile.subscription &&
-              profile.subscription.lastRefreshAtUnix !== null && (
-                <div className="interface-row">
-                  <span className="row-label">{t("detail.lastChecked")}</span>
-                  <span className="row-value">
-                    {new Date(
-                      profile.subscription.lastRefreshAtUnix * 1000,
-                    ).toLocaleString()}
-                  </span>
-                </div>
-              )}
-            {profile.subscription?.lastRefreshError && (
+            {subscription.lastRefreshAtUnix !== null && (
+              <div className="interface-row">
+                <span className="row-label">{t("detail.lastChecked")}</span>
+                <span className="row-value">
+                  {new Date(subscription.lastRefreshAtUnix * 1000).toLocaleString()}
+                </span>
+              </div>
+            )}
+            {subscription.lastRefreshError && (
               <div className="interface-row">
                 <span className="row-label">{t("detail.refreshLabel")}</span>
                 <span className="row-value">
-                  {profile.subscription.lastRefreshError}
+                  {subscription.lastRefreshError}
                 </span>
-              </div>
-            )}
-            {profile.backend === "xray" && profile.privateLanDirect && (
-              <div className="interface-row">
-                <span className="row-label">{t("detail.privateLan")}</span>
-                <span className="row-value">{t("detail.privateLanValue")}</span>
-              </div>
-            )}
-            {profile.useSystemProxy && (
-              <div className="interface-row">
-                <span className="row-label">{t("detail.proxyBypass")}</span>
-                <span className="row-value mono">
-                  {profile.proxyBypass.join("; ") || t("detail.bypassDefault")}
-                </span>
-              </div>
-            )}
-            {ruleCount > 0 && (
-              <div className="interface-row">
-                <span className="row-label">{t("detail.domainRules")}</span>
-                <span className="row-value">
-                  {(["block", "proxy", "direct"] as const)
-                    .map((target) => ({
-                      target,
-                      count: countPolicyRules(
-                        rules,
-                        target,
-                      ),
-                    }))
-                    .filter((entry) => entry.count > 0)
-                    .map(
-                      (entry) =>
-                        `${t(DOMAIN_TARGET_LABEL_KEYS[entry.target])} ${entry.count}`,
-                    )
-                    .join(" · ")}
-                </span>
-              </div>
-            )}
-            {profile.routes.length > 0 && (
-              <div className="interface-section">
-                <span className="section-label">{t("detail.routes")}</span>
-                <ul className="profile-route-list">
-                  {profile.routes.map((route, i) => (
-                    <li key={i}>
-                      <span className="mono">{route.destination}</span>
-                      <span className="family-tag">{t("detail.metric", { n: route.metric })}</span>
-                    </li>
-                  ))}
-                </ul>
               </div>
             )}
           </div>
         )}
 
-        {os === "linux" && profile.backend === "xray" && (
-          <LinuxXrayPolicySection
-            profile={profile}
-            status={status}
-            endpoints={endpoints}
-            busy={profileBusy || failoverBusy || switching || refreshingSubscription}
-            onBusyChange={setPolicyBusy}
-            onSaved={onPolicySaved}
-          />
-        )}
-
         {profile.subscription && endpoints && (
           <div className="endpoint-section">
             <div className="endpoint-section-head">
-              <span className="section-label">
+              <h3>
                 {t("detail.endpoints")} · {liveEndpoints.length}
                 {switching && <span className="endpoint-note">{t("detail.switching")}</span>}
-              </span>
+              </h3>
               <button
                 type="button"
                 className="btn-sm btn-with-icon"
@@ -926,9 +860,53 @@ export default function ProfileDetail({
             {multinode && applyOnReconnect && (
               <div className="runtime-notice">{t("detail.applyOnReconnect")}</div>
             )}
+          </div>
+        )}
+
+        {(isLinuxXray || multinode || ruleSummary || profile.routes.length > 0 ||
+          (profile.backend === "xray" && profile.privateLanDirect) || profile.useSystemProxy) && (
+          <div className="profile-detail-section">
+            <div className="profile-detail-section-head">
+              <h3>{tr("Routing")}</h3>
+              {isLinuxXray && <button type="button" className="btn-sm" onClick={onOpenRouting} disabled={isBusy}>{tr("Routing rules")}</button>}
+            </div>
+            {profile.backend === "xray" && profile.privateLanDirect && (
+              <div className="interface-row">
+                <span className="row-label">{t("detail.privateLan")}</span>
+                <span className="row-value">{t("detail.privateLanValue")}</span>
+              </div>
+            )}
+            {profile.useSystemProxy && (
+              <div className="interface-row">
+                <span className="row-label">{t("detail.proxyBypass")}</span>
+                <span className="row-value mono">
+                  {profile.proxyBypass.join("; ") || t("detail.bypassDefault")}
+                </span>
+              </div>
+            )}
+            {ruleSummary && (
+              <div className="interface-row">
+                <span className="row-label">{t("detail.domainRules")}</span>
+                <span className="row-value">{ruleSummary}</span>
+              </div>
+            )}
+            {profile.routes.length > 0 && (
+              <div className="interface-section">
+                <h4>{t("detail.routes")}</h4>
+                <ul className="profile-route-list">
+                  {profile.routes.map((route, i) => (
+                    <li key={i}>
+                      <span className="mono">{route.destination}</span>
+                      <span className="family-tag">{t("detail.metric", { n: route.metric })}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {multinode && (
-              <div className="pinned-section">
-                <span className="section-label">{t("detail.pinnedRoutes")}</span>
+              <div className="interface-section">
+                <h4>{t("detail.pinnedRoutes")}</h4>
+                <span className="profile-detail-hint">{tr("Matching traffic uses only the pinned node, with no fallback.")}</span>
                 {pinnedRoutes.length === 0 && (
                   <span className="row-hint">{t("detail.pinnedEmpty")}</span>
                 )}
@@ -978,6 +956,7 @@ export default function ProfileDetail({
                     type="text"
                     value={pinSelectors}
                     onChange={(e) => setPinSelectors(e.target.value)}
+                    aria-label={t("detail.domainRules")}
                     placeholder={t("detail.pinSelectorsPlaceholder")}
                     disabled={failoverBusy || isBusy}
                   />
@@ -994,6 +973,17 @@ export default function ProfileDetail({
               </div>
             )}
           </div>
+        )}
+
+        {isLinuxXray && (
+          <LinuxXrayPolicySection
+            profile={profile}
+            status={status}
+            endpoints={endpoints}
+            busy={profileBusy || failoverBusy || switching || refreshingSubscription}
+            onBusyChange={setPolicyBusy}
+            onSaved={onPolicySaved}
+          />
         )}
       </div>
     </div>

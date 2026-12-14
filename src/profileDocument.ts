@@ -236,7 +236,8 @@ export function moveRoutingRule(document: ProfileDocument, layer: "base" | "user
   const rows = [...routing[layer]];
   const destination = index + offset;
   if (index < 0 || index >= rows.length || destination < 0 || destination >= rows.length) return document;
-  [rows[index], rows[destination]] = [rows[destination], rows[index]];
+  const [row] = rows.splice(index, 1);
+  rows.splice(destination, 0, row!);
   return setDocumentValue(document, `/profile/routing/${layer}`, rows);
 }
 export function changeRoutingRuleLayer(document: ProfileDocument, layer: "base" | "user", index: number, destination: "base" | "user"): ProfileDocument {

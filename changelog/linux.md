@@ -10,6 +10,21 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-14
+
+Core 0.21.0.
+
+### Changed
+
+- Edit Xray routing rules inline, in the order they run. Check a site or IP
+  against the draft to highlight the matching rule. System IP routes and DNS
+  stay separate; JSON remains under Advanced.
+- Use the read-only network scheme in Diagnostics to inspect traffic paths.
+- Change a subscription URL in **Edit profile → Subscription**, without
+  reconnecting.
+- Find subscription details, servers, routing, backups, and service checks in
+  separate sections of the profile. Xray policy import is under Advanced.
+
 ## [0.22.0] - 2026-12-12
 
 Core 0.21.0.

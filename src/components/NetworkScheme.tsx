@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { confirm } from "@tauri-apps/plugin-dialog";
 import { tr, useLanguage } from "../i18n";
-import type { NetworkEditorState, ProfileEditorSession } from "../profileEditing";
+import type { ProfileEditorSession } from "../profileEditing";
 import type { ProfileDocument } from "../profileDocument";
 import type { NetworkInterface, Profile, RouteEntry, RouteMap, SubscriptionEndpointInfo, SystemProxyStatus, TunnelStatus } from "../types";
-import ProfileDocumentEditor from "./profiles/ProfileDocumentEditor";
 import RouteTracePanel from "./RouteTracePanel";
 import Skeleton from "./ui/Skeleton";
 import "./NetworkScheme.css";
@@ -17,11 +15,6 @@ interface Snapshot {
   interfaces: NetworkInterface[];
   routes: RouteMap | null;
   proxy: SystemProxyStatus | null;
-}
-interface Props {
-  focusProfileId: string | null;
-  onFocusProfile: (id: string | null) => void;
-  onEditorState: (state: NetworkEditorState) => void;
 }
 const EMPTY: Snapshot = { profiles: [], statuses: [], interfaces: [], routes: null, proxy: null };
 const nameOf = (value: string, fallback: string) => /[a-z][a-z\d+.-]*:\/\/|[0-9a-f]{8}-[0-9a-f-]{27,}/i.test(value)
@@ -38,7 +31,7 @@ function routesOf(iface: string, routes: RouteEntry[]): RouteEntry[] { return ro
 const stateLabel = (state: string) => tr(({ running: "Running", stopped: "Stopped", failed: "Failed", up: "Up", down: "Down" } as Record<string, string>)[state] ?? "Unknown");
 const backendLabel = (backend: string) => ({ xray: "Xray", mihomo: "Mihomo", wireGuard: "WireGuard", openVpn: "OpenVPN" } as Record<string, string>)[backend] ?? tr("Interface");
 
-export default function NetworkScheme({ focusProfileId, onFocusProfile, onEditorState }: Props) {
+export default function NetworkScheme() {
   useLanguage();
   const [mode, setMode] = useState<Mode>("setup");
   const [snapshot, setSnapshot] = useState<Snapshot>(EMPTY);
@@ -47,9 +40,8 @@ export default function NetworkScheme({ focusProfileId, onFocusProfile, onEditor
   const [observedAt, setObservedAt] = useState<Date | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [selectedInterface, setSelectedInterface] = useState<string | null>(null);
-  const [session, setSession] = useState<ProfileEditorSession | null>(null);
-  const [defaultSession, setDefaultSession] = useState<ProfileEditorSession | null>(null);
-  const [rememberedProfile, setRememberedProfile] = useState<Profile | null>(null);
+  const [focusProfileId, setFocusProfileId] = useState<string | null>(null);
+  const [traceSession, setTraceSession] = useState<ProfileEditorSession | null>(null);
   const [contextError, setContextError] = useState<string | null>(null);
   const [snapshotVersion, setSnapshotVersion] = useState(0);
   const mounted = useRef(true);
@@ -80,39 +72,31 @@ export default function NetworkScheme({ focusProfileId, onFocusProfile, onEditor
   useEffect(() => {
     mounted.current = true;
     void refresh();
-    const update = () => { void refresh(); };
+    const update = () => { void refresh(); setSnapshotVersion((value) => value + 1); };
     window.addEventListener("route-changed", update);
-    const interval = window.setInterval(update, 5000);
+    const interval = window.setInterval(() => { void refresh(); }, 5000);
     return () => { mounted.current = false; window.clearInterval(interval); window.removeEventListener("route-changed", update); };
   }, [refresh]);
-  const sessionChanged = useCallback((next: ProfileEditorSession | null) => setSession(next), []);
-  useEffect(() => {
-    onEditorState({ dirty: session?.dirty ?? false, busy: session?.busy ?? false });
-  }, [session?.dirty, session?.busy, onEditorState]);
-  useEffect(() => () => onEditorState({ dirty: false, busy: false }), [onEditorState]);
-  useEffect(() => { if (focusProfileId) setSelectedInterface(null); }, [focusProfileId]);
-
-  const listedProfile = snapshot.profiles.find((profile) => profile.id === focusProfileId) ?? null;
-  useEffect(() => { if (listedProfile) setRememberedProfile(listedProfile); else if (!focusProfileId) setRememberedProfile(null); }, [listedProfile, focusProfileId]);
-  const selectedProfile = listedProfile ?? (rememberedProfile?.id === focusProfileId ? rememberedProfile : null);
+  const selectedProfile = snapshot.profiles.find((profile) => profile.id === focusProfileId) ?? null;
   const currentStatus = selectedProfile ? snapshot.statuses.find((status) => status.profileId === selectedProfile.id) : undefined;
   const runningProfiles = snapshot.profiles.filter((profile) => snapshot.statuses.some((status) => status.profileId === profile.id && status.state === "running"));
   const defaultCandidates = runningProfiles.filter((profile) => profile.tunnelRole !== "secondary");
   const proxyOwner = runningProfiles.find((profile) => profile.id === snapshot.proxy?.ownerProfileId);
   const defaultProfile = proxyOwner ?? (defaultCandidates.length === 1 ? defaultCandidates[0] : null);
-  const defaultFingerprint = useMemo(() => JSON.stringify(defaultProfile), [defaultProfile]);
+  const traceProfile = selectedProfile ?? (!selectedInterface ? defaultProfile : null);
+  const traceProfileId = traceProfile?.id;
+  const traceFingerprint = useMemo(() => JSON.stringify(traceProfile), [traceProfile]);
   useEffect(() => {
     setContextError(null);
-    if (selectedProfile || !defaultProfile) { setDefaultSession(null); return; }
+    setTraceSession(null);
+    if (!traceProfileId || mode !== "setup") return;
     let cancelled = false;
-    setDefaultSession(null);
-    void invoke<{ document: ProfileDocument; revision: string; runningRevision: string | null; endpoints: SubscriptionEndpointInfo[] }>("get_profile_document", { id: defaultProfile.id })
-      .then((result) => { if (!cancelled) setDefaultSession({ profileId: defaultProfile.id, ...result, dirty: false, busy: false }); })
+    void invoke<{ document: ProfileDocument; revision: string; runningRevision: string | null; endpoints: SubscriptionEndpointInfo[] }>("get_profile_document", { id: traceProfileId })
+      .then((result) => { if (!cancelled) setTraceSession({ profileId: traceProfileId, ...result, dirty: false, busy: false }); })
       .catch((failure: unknown) => { if (!cancelled) setContextError(failure instanceof Error ? failure.message : String(failure)); });
     return () => { cancelled = true; };
-  }, [selectedProfile?.id, defaultFingerprint, snapshotVersion]);
-  const traceContext = selectedProfile ? session?.profileId === selectedProfile.id ? session : null : defaultSession;
-  const traceProfile = selectedProfile ?? defaultProfile;
+  }, [traceProfileId, traceFingerprint, snapshotVersion, mode]);
+  const traceContext = traceSession?.profileId === traceProfileId ? traceSession : null;
   const effective = snapshot.routes?.effective ?? [];
   const ownedInterfaces = new Set(snapshot.statuses.flatMap((status) => {
     const profile = snapshot.profiles.find((item) => item.id === status.profileId);
@@ -124,31 +108,28 @@ export default function NetworkScheme({ focusProfileId, onFocusProfile, onEditor
   const appliedInterfaces = relevantInterfaces.filter((iface) => routesOf(iface.name, effective).length > 0);
   const selectedObserved = snapshot.interfaces.find((iface) => iface.name === (selectedInterface ?? currentStatus?.interfaceName));
 
-  const mayLeave = async () => !session?.busy && (!session?.dirty || await confirm(tr("Discard unsaved profile changes?"), { title: tr("Network scheme"), kind: "warning" }));
-  const focus = async (id: string | null) => {
-    if (id === focusProfileId && !selectedInterface) return;
-    if (!await mayLeave()) return;
-    setSession(null); setSelectedInterface(null); onFocusProfile(id);
+  const focus = (id: string | null) => {
+    setSelectedInterface(null);
+    setFocusProfileId(id);
   };
-  const inspectInterface = async (name: string) => {
-    if (!await mayLeave()) return;
-    setSession(null); onFocusProfile(null); setSelectedInterface(name);
+  const inspectInterface = (name: string) => {
+    setFocusProfileId(null);
+    setSelectedInterface(name);
   };
-  const saved = async () => { await refresh(); setSnapshotVersion((value) => value + 1); };
   const profileForInterface = (name: string) => snapshot.profiles.find((profile) => snapshot.statuses.some((status) => status.profileId === profile.id && status.state === "running" && status.interfaceName === name));
   const routeSummary = (routes: RouteEntry[]) => routes.slice(0, 2).map((route) => `${route.destination}/${route.prefixLen}`).join(", ") + (routes.length > 2 ? ` +${routes.length - 2}` : "");
 
   return <section className="network-scheme" aria-label={tr("Network scheme")}>
     <header className="network-scheme-header">
-      <div><h2>{tr("Network scheme")}</h2><p>{tr("See which traffic uses each connection. Open a connection to change its rules.")}</p></div>
+      <div><h2>{tr("Network scheme")}</h2><p>{tr("Inspect traffic paths and interfaces. Edit connection rules in Profiles.")}</p></div>
       <div className="network-scheme-controls"><div className="segmented" aria-label={tr("Scheme mode")}>
-        <button type="button" aria-pressed={mode === "setup"} disabled={session?.busy} onClick={() => setMode("setup")}>{tr("Setup")}</button>
-        <button type="button" aria-pressed={mode === "applied"} disabled={session?.busy} onClick={() => setMode("applied")}>{tr("Applied")}</button>
+        <button type="button" aria-pressed={mode === "setup"} onClick={() => setMode("setup")}>{tr("Configured network")}</button>
+        <button type="button" aria-pressed={mode === "applied"} onClick={() => setMode("applied")}>{tr("Applied")}</button>
       </div><button type="button" className="btn-sm" disabled={refreshing} onClick={() => { void refresh(); setSnapshotVersion((value) => value + 1); }}>{tr("Refresh observations")}</button></div>
     </header>
-    <p className="network-scheme-legend">{mode === "setup" ? tr("Configured paths, not measured traffic. Opening or saving a connection never reconnects it.") : tr("Observed kernel routes and service status. Application routing is unknown unless its running revision is confirmed.")}</p>
+    <p className="network-scheme-legend">{mode === "setup" ? tr("Configured paths, not measured traffic.") : tr("Observed kernel routes and service status. Application routing is unknown unless its running revision is confirmed.")}</p>
     {errors.length > 0 && <div className="save-notice" role="alert"><strong>{tr("Some network observations are unavailable.")}</strong><ul>{errors.map((error, index) => <li key={index}>{error}</li>)}</ul></div>}
-    {focusProfileId && !listedProfile && !loading && <p className="save-notice">{tr("The selected connection is no longer saved. Copy any draft you need before leaving this view.")}{!selectedProfile && <button type="button" className="btn-sm" onClick={() => { void focus(null); }}>{tr("Back to network overview")}</button>}</p>}
+    {focusProfileId && !selectedProfile && !loading && <button type="button" className="btn-sm" onClick={() => focus(null)}>{tr("Back to network overview")}</button>}
     <details className="network-trace-container" open={!focusProfileId && !selectedInterface}><summary>{tr("Explain a destination")}</summary>
       {contextError && <p className="save-notice" role="alert">{tr("Saved rules could not be loaded for explanation.")} {tr(contextError)}</p>}
       <RouteTracePanel mode={mode} context={traceContext} profile={traceProfile} />
@@ -162,7 +143,7 @@ export default function NetworkScheme({ focusProfileId, onFocusProfile, onEditor
           return <div className="network-branch" key={profile.id}>
             <div className="network-capture"><strong>{captureLabel(profile)}</strong><small>{tr("Configured scope")}</small></div>
             <span className="network-flow-connector" aria-hidden="true" />
-            <button className={`network-connection${focusProfileId === profile.id ? " selected" : ""}`} type="button" disabled={session?.busy} onClick={() => { void focus(profile.id); }}>
+            <button className={`network-connection${focusProfileId === profile.id ? " selected" : ""}`} type="button" onClick={() => focus(profile.id)}>
               <strong>{nameOf(profile.name, tr("Connection"))}</strong><span>{backendLabel(profile.backend)} · {status ? stateLabel(status.state) : tr("Status unknown")}</span>
               {status?.interfaceName && <code>{status.interfaceName}</code>}
             </button>
@@ -171,12 +152,12 @@ export default function NetworkScheme({ focusProfileId, onFocusProfile, onEditor
         {externalInterfaces.map((iface) => <div className="network-branch external" key={iface.name}>
           <div className="network-capture"><strong>{routeSummary(routesOf(iface.name, effective)) || tr("Scope not observed")}</strong><small>{tr("Observed kernel routes")}</small></div>
           <span className="network-flow-connector" aria-hidden="true" />
-          <button type="button" className={`network-connection${selectedInterface === iface.name ? " selected" : ""}`} disabled={session?.busy} onClick={() => { void inspectInterface(iface.name); }}><strong>{nameOf(iface.friendlyName, iface.name)}</strong><code>{iface.name}</code><span>{tr("Observed network — read-only")} · {stateLabel(iface.state)}</span></button>
+          <button type="button" className={`network-connection${selectedInterface === iface.name ? " selected" : ""}`} onClick={() => inspectInterface(iface.name)}><strong>{nameOf(iface.friendlyName, iface.name)}</strong><code>{iface.name}</code><span>{tr("Observed network — read-only")} · {stateLabel(iface.state)}</span></button>
         </div>)}
         {relevantInterfaces.filter((iface) => iface.physical).map((iface) => <div className="network-branch external" key={iface.name}>
           <div className="network-capture"><strong>{tr("Direct / local network output")}</strong><small>{tr("Physical uplink; VPN rules may take precedence")}</small></div>
           <span className="network-flow-connector" aria-hidden="true" />
-          <button type="button" className="network-connection" disabled={session?.busy} onClick={() => { void inspectInterface(iface.name); }}><strong>{nameOf(iface.friendlyName, iface.name)}</strong><code>{iface.name}</code><span>{stateLabel(iface.state)}</span></button>
+          <button type="button" className="network-connection" onClick={() => inspectInterface(iface.name)}><strong>{nameOf(iface.friendlyName, iface.name)}</strong><code>{iface.name}</code><span>{stateLabel(iface.state)}</span></button>
         </div>)}
         {snapshot.profiles.length === 0 && externalInterfaces.length === 0 && <p className="empty-state">{tr("No connections to show. Add a connection in Profiles.")}</p>}
       </> : <>
@@ -185,23 +166,22 @@ export default function NetworkScheme({ focusProfileId, onFocusProfile, onEditor
           return <div className="network-branch" key={iface.name}>
             <div className="network-capture"><strong>{routeSummary(routesOf(iface.name, effective))}</strong><small>{tr("Observed destination prefixes")}</small></div>
             <span className="network-flow-connector" aria-hidden="true" />
-            <button type="button" className="network-connection" disabled={session?.busy} onClick={() => { if (owner && !iface.physical) void focus(owner.id); else void inspectInterface(iface.name); }}><strong>{iface.physical ? tr("Physical network") : nameOf(iface.friendlyName, iface.name)}</strong><code>{iface.name}</code>{owner && <small>{tr("Connection")}: {nameOf(owner.name, tr("Connection"))}</small>}<span>{tr("Route present in the kernel")}</span></button>
+            <button type="button" className="network-connection" onClick={() => { if (owner && !iface.physical) focus(owner.id); else inspectInterface(iface.name); }}><strong>{iface.physical ? tr("Physical network") : nameOf(iface.friendlyName, iface.name)}</strong><code>{iface.name}</code>{owner && <small>{tr("Connection")}: {nameOf(owner.name, tr("Connection"))}</small>}<span>{tr("Route present in the kernel")}</span></button>
           </div>;
         })}
         {snapshot.routes && appliedInterfaces.length === 0 && <p className="runtime-notice">{tr("No matching kernel routes were observed. This does not confirm application proxy rules.")}</p>}
-        {runningProfiles.filter(proxyOnly).map((profile) => <div className="network-proxy-observation" key={profile.id}><strong>{nameOf(profile.name, tr("Connection"))}</strong><span>{tr("Proxy service running; no kernel traffic path is inferred.")}</span><button type="button" className="btn-sm" onClick={() => { void focus(profile.id); }}>{tr("Inspect connection")}</button></div>)}
+        {runningProfiles.filter(proxyOnly).map((profile) => <div className="network-proxy-observation" key={profile.id}><strong>{nameOf(profile.name, tr("Connection"))}</strong><span>{tr("Proxy service running; no kernel traffic path is inferred.")}</span><button type="button" className="btn-sm" onClick={() => focus(profile.id)}>{tr("Inspect connection")}</button></div>)}
       </>}
     </div>}
     </details>
     {observedAt && <p className="row-hint">{tr("Last observation attempt at {time}", { time: observedAt.toLocaleTimeString() })}</p>}
     {selectedProfile && <section className="network-connection-detail" aria-label={tr("Selected connection")}>
-      <header><h2>{nameOf(selectedProfile.name, tr("Connection"))}</h2><button type="button" className="btn-sm" disabled={session?.busy} onClick={() => { void focus(null); }}>{tr("Back to network overview")}</button></header>
-      <p className="row-hint">{tr("Rules below only affect traffic captured by this connection.")} {captureLabel(selectedProfile)}</p>
-      <div hidden={mode !== "setup"}><ProfileDocumentEditor key={selectedProfile.id} profileId={selectedProfile.id} status={currentStatus} interfaces={snapshot.interfaces} onSaved={saved} onSessionChange={sessionChanged} /></div>
+      <header><h2>{nameOf(selectedProfile.name, tr("Connection"))}</h2><button type="button" className="btn-sm" onClick={() => focus(null)}>{tr("Back to network overview")}</button></header>
+      <p className="row-hint">{captureLabel(selectedProfile)}</p>
       {mode === "applied" && <div className="network-applied-detail">
         <p>{tr("Service status")}: <strong>{currentStatus ? stateLabel(currentStatus.state) : tr("Unknown")}</strong></p>
         {currentStatus?.message && <p className="runtime-notice">{currentStatus.message}</p>}
-        <p className="runtime-notice">{tr("Saved rules are not proof of running rules. Use Setup to edit; only observed routes are listed here.")}</p>
+        <p className="runtime-notice">{tr("Only observed routes are shown. Saved rules do not prove which rules are running.")}</p>
         <ObservedInterface iface={selectedObserved} routes={effective} />
         {currentStatus?.watchdog?.anomalies.map((message, index) => <p className="runtime-notice" key={index}>{message}</p>)}
       </div>}

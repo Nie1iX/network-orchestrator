@@ -3,7 +3,7 @@
 .network-scheme h2, .network-scheme h3, .network-scheme h4 { margin: 0; }
 .network-scheme-header p, .network-trace header p, .network-scheme-legend { margin: var(--sp-1) 0 0; color: var(--text-secondary); font-size: var(--fs-xs); }
 .network-overview-container > summary, .network-trace-container > summary { cursor: pointer; color: var(--text-secondary); margin-bottom: var(--sp-3); }
-.network-scheme-controls, .profile-editor-session-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.network-scheme-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .network-scheme-controls .segmented { display: flex; gap: var(--sp-1); }
 .network-scheme-controls [aria-pressed="true"] { border-color: var(--accent-border); color: var(--accent); background: var(--accent-dim); }
 .network-overview { padding: var(--sp-4); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg-card); display: grid; gap: var(--sp-4); }
@@ -32,6 +32,8 @@
 .network-trace-form { display: flex; align-items: end; flex-wrap: wrap; gap: var(--sp-2); }
 .network-trace-form label { flex: 1; min-width: 12rem; max-width: 36rem; display: grid; gap: var(--sp-1); color: var(--text-secondary); font-size: var(--fs-xs); }
 .network-trace-form input { width: 100%; min-width: 0; }
+.network-trace.network-trace-editor { border: 0; padding: 0; gap: var(--sp-2); }
+.network-trace-editor .network-trace-explanation:empty { display: none; }
 .network-decision { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-3); padding: var(--sp-3); border-left: 2px solid var(--accent); background: var(--accent-dim); }
 .network-decision strong { width: 100%; font-size: var(--fs-xs); }
 .network-decision .network-flow-connector { flex: 0 1 4rem; }

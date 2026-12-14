@@ -137,10 +137,14 @@ export default function ServiceChecksSection({ profile, status, endpoints, busy,
   };
 
   return (
-    <section className="interface-section" aria-label={t("Service availability")}>
-      <span className="section-label">{t("Service availability")}</span>
-      <span className="row-hint">{t("Only user-supplied HTTPS HEAD checks through explicit pins. No credentials, cookies, redirects or response bodies. Never use URLs containing secrets or webhook endpoints. Failures do not change nodes, routes or restart the tunnel.")}</span>
-      <span className="row-hint">{t("Background is off by default: every 60 seconds while this TUN connection is active, starting one minute after enabling. Three consecutive network failures mark degradation. Any HTTP response resets the streak; it does not prove authenticated API success.")}</span>
+    <section className="profile-detail-section" aria-label={t("Service availability")}>
+      <h3>{t("Service availability")}</h3>
+      <span className="profile-detail-hint">{t("Checks reachability through pinned nodes without changing routes. An HTTP response does not confirm that a service works.")}</span>
+      <details className="profile-detail-help">
+        <summary>{t("How service checks work")}</summary>
+        <p>{t("Only user-supplied HTTPS HEAD checks through explicit pins. No credentials, cookies, redirects or response bodies. Never use URLs containing secrets or webhook endpoints. Failures do not change nodes, routes or restart the tunnel.")}</p>
+        <p>{t("Background is off by default: every 60 seconds while this TUN connection is active, starting one minute after enabling. Three consecutive network failures mark degradation. Any HTTP response resets the streak; it does not prove authenticated API success.")}</p>
+      </details>
       <div className="pinned-add">
         <button type="button" className="btn-sm" disabled={blocked || draft !== null || checks.length >= 16 || boundKeys.length === 0}
           onClick={() => setDraft({ id: crypto.randomUUID(), name: "", url: "", endpointKey: "", background: false })}>
@@ -157,8 +161,11 @@ export default function ServiceChecksSection({ profile, status, endpoints, busy,
         const background = status.watchdog?.serviceChecks?.find((result) => result.id === check.id
           && result.endpointKey === check.endpointKey && result.checkedAtUnix >= savedAt);
         return (
-          <div className="interface-section" key={check.id}>
-            <div className="interface-row"><span className="service-check-name">{check.name}</span><span className="row-value">{nodeName(check.endpointKey)}</span></div>
+          <div className="interface-section profile-service-check" key={check.id}>
+            <div className="profile-detail-section-head">
+              <h4>{check.name}</h4>
+              <span className="profile-detail-hint">{t("Via {node}", { node: nodeName(check.endpointKey) })}</span>
+            </div>
             {!available(check) ? <span className="row-hint">{t("Service check unavailable")}</span> : (
               <>
                 <div className="interface-row"><span className="row-label">{t("Manual check")}</span><span className="row-value num">{lastManual ? renderResult(lastManual) : t("Not checked")}</span></div>
@@ -186,7 +193,8 @@ export default function ServiceChecksSection({ profile, status, endpoints, busy,
         void save(exists ? checks.map((check) => check.id === draft.id ? draft : check) : [...checks, draft]);
       }}>
         <label className="pinned-add"><span className="row-label">{t("Service check name")}</span><input required type="text" value={draft.name} disabled={blocked} autoComplete="off" onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
-        <label className="pinned-add"><span className="row-label">{t("HTTPS check URL")}</span><input required type="url" value={draft.url} disabled={blocked} autoComplete="off" spellCheck={false} onChange={(event) => setDraft({ ...draft, url: event.target.value })} /></label>
+        <label className="pinned-add"><span className="row-label">{t("HTTPS check URL")}</span><input required type="url" value={draft.url} disabled={blocked} aria-describedby="service-check-url-note" autoComplete="off" spellCheck={false} onChange={(event) => setDraft({ ...draft, url: event.target.value })} /></label>
+        <span className="profile-detail-hint" id="service-check-url-note">{t("Never use URLs containing secrets or webhook endpoints.")}</span>
         <label className="pinned-add"><span className="row-label">{t("Pinned node")}</span><select required value={draft.endpointKey} disabled={blocked} onChange={(event) => setDraft({ ...draft, endpointKey: event.target.value })}>
           <option value="" disabled>{t("Choose a pinned node")}</option>
           {draft.endpointKey && !boundKeys.includes(draft.endpointKey) && <option value={draft.endpointKey} disabled>{t("Service check unavailable")}</option>}

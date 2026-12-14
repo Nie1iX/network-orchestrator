@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { tr } from "../i18n";
 import type { ProfileEditorSession } from "../profileEditing";
@@ -33,13 +33,14 @@ function stepLabel(label: string): string {
   return tr(labels[label] ?? label);
 }
 
-export default function RouteTracePanel({ mode, context, profile }: {
+export default function RouteTracePanel({ mode, context, profile, renderRules }: {
   mode: "setup" | "applied";
   context: ProfileEditorSession | null;
   profile: Profile | null;
+  renderRules?: (decision: RouteCheckResult | null) => ReactNode;
 }) {
+  const inEditor = Boolean(renderRules);
   const [input, setInput] = useState("");
-  const [decision, setDecision] = useState<RouteCheckResult | null>(null);
   const [lookup, setLookup] = useState<RouteLookupResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [explaining, setExplaining] = useState(false);
@@ -53,22 +54,27 @@ export default function RouteTracePanel({ mode, context, profile }: {
     try { return { value: normalizeTarget(input), error: null }; }
     catch { return { value: null, error: "Enter a site or IP without credentials." }; }
   }, [input]);
+  const query = useMemo(() => ({
+    target: parsed.value, document: context?.document, revision: context?.revision, profileId: context?.profileId, mode, request,
+  }), [parsed.value, context?.document, context?.revision, context?.profileId, mode, request]);
+  const [explanation, setExplanation] = useState<{ query: typeof query; result: RouteCheckResult } | null>(null);
+  const decision = explanation?.query === query ? explanation.result : null;
 
   useEffect(() => {
     const id = ++explanationId.current;
     ++probeId.current;
-    setDecision(null); setLookup(null); setError(null); setProbe(null); setProbeError(null); setProbing(false); setExplaining(false);
-    if (!parsed.value) return;
-    const target = parsed.value;
+    setExplanation(null); setLookup(null); setError(null); setProbe(null); setProbeError(null); setProbing(false); setExplaining(false);
+    if (!query.target) return;
+    const target = query.target;
     const timer = window.setTimeout(() => {
-      if (mode === "setup" && context?.document && context.revision) {
+      if (query.mode === "setup" && query.document && query.revision) {
         setExplaining(true);
         void invoke<RouteCheckResult>("explain_profile_document", {
-          id: context.profileId, document: context.document, expectedRevision: context.revision, target: target.target,
-        }).then((result) => { if (id === explanationId.current) setDecision(result); })
+          id: query.profileId, document: query.document, expectedRevision: query.revision, target: target.target,
+        }).then((result) => { if (id === explanationId.current) setExplanation({ query, result }); })
           .catch((failure: unknown) => { if (id === explanationId.current) setError(failure instanceof Error ? failure.message : String(failure)); })
           .finally(() => { if (id === explanationId.current) setExplaining(false); });
-      } else if (literalIp(target.host)) {
+      } else if (!inEditor && literalIp(target.host)) {
         setExplaining(true);
         void invoke<RouteLookupResult>("lookup_destination", { dest: target.host })
           .then((result) => { if (id === explanationId.current) setLookup(result); })
@@ -77,7 +83,7 @@ export default function RouteTracePanel({ mode, context, profile }: {
       }
     }, 250);
     return () => { window.clearTimeout(timer); ++explanationId.current; ++probeId.current; };
-  }, [parsed, mode, context?.document, context?.revision, context?.profileId, request]);
+  }, [query, inEditor]);
 
   const check = async () => {
     if (!parsed.value || probing) return;
@@ -90,25 +96,25 @@ export default function RouteTracePanel({ mode, context, profile }: {
     finally { if (id === probeId.current) setProbing(false); }
   };
 
-  const output = decision?.interfaceName ? `${tr("Interface")} · ${decision.interfaceName}`
+  const output = decision?.outbound === "block" ? tr("Blocked")
+    : decision?.interfaceName ? `${tr("Interface")} · ${decision.interfaceName}`
     : decision?.endpointKey ? context?.endpoints.find((endpoint) => endpoint.key === decision.endpointKey && !endpoint.isMissing)?.name ?? tr("Pinned VPN server")
     : decision?.outbound === "proxy" ? profile?.name ?? tr("VPN")
     : decision?.outbound === "direct" ? tr("Direct internet")
-    : decision?.outbound === "block" ? tr("Blocked")
     : decision?.outbound === "dns" ? tr("DNS service") : tr("Unknown");
 
-  return <section className="network-trace" aria-label={tr("Explain a destination")}>
-    <header><h3>{tr("Why does this site take this path?")}</h3><p>{tr("Typing only explains rules. Network requests start only when you press Check current path.")}</p></header>
+  return <><section className={`network-trace${inEditor ? " network-trace-editor" : ""}`} aria-label={tr("Explain a destination")}>
+    {!inEditor && <header><h3>{tr("Why does this site take this path?")}</h3><p>{tr("Typing only explains rules. Network requests start only when you press Check current path.")}</p></header>}
     <form className="network-trace-form" onSubmit={(event) => { event.preventDefault(); setRequest((value) => value + 1); }}>
-      <label>{tr("Site or IP")}<input value={input} onChange={(event) => setInput(event.target.value)} placeholder={tr("example.com or 10.10.0.5")} autoComplete="off" spellCheck={false} /></label>
-      <button type="button" disabled={!parsed.value || probing} onClick={() => { void check(); }}>{probing ? tr("Checking…") : tr("Check current path")}</button>
+      <label>{tr(inEditor ? "Check a site or IP" : "Site or IP")}<input value={input} onChange={(event) => setInput(event.target.value)} placeholder={tr("example.com or 10.10.0.5")} autoComplete="off" spellCheck={false} /></label>
+      {!inEditor && <button type="button" disabled={!parsed.value || probing} onClick={() => { void check(); }}>{probing ? tr("Checking…") : tr("Check current path")}</button>}
     </form>
     {parsed.error && <p className="save-notice" role="alert">{tr(parsed.error)}</p>}
-    {mode === "setup" && profile && <p className="row-hint">{tr("Configured rules of {name}", { name: profile.name })}{context?.dirty ? ` · ${tr("Unsaved changes")}` : ""}</p>}
+    {!inEditor && mode === "setup" && profile && <p className="row-hint">{tr("Configured rules of {name}", { name: profile.name })}{context?.dirty ? ` · ${tr("Unsaved changes")}` : ""}</p>}
     {parsed.value && <div className="network-trace-explanation" aria-live="polite">
       {explaining ? <p>{tr("Explaining…")}</p> : error ? <p className="save-notice" role="alert">{tr(error)}</p> : decision ? <>
         <div className={`network-decision ${decision.certainty === "certain" ? "" : "uncertain"}`}>
-          <strong>{decision.certainty === "certain" ? tr("Configured path") : tr("Possible path — not confirmed")}</strong>
+          <strong>{tr(decision.certainty !== "certain" ? "Possible path — not confirmed" : inEditor && context?.dirty ? "Draft result" : "Configured path")}</strong>
           <span>{decision.target}</span><span className="network-flow-connector" aria-hidden="true" /><span>{output}</span>
         </div>
         {decision.layer && decision.ruleIndex != null && <p className="row-hint">
@@ -123,9 +129,9 @@ export default function RouteTracePanel({ mode, context, profile }: {
         </details>
         {decision.certainty !== "certain" && <p className="runtime-notice">{tr("An earlier unresolved condition may change the result. No DNS query was sent.")}</p>}
       </> : lookup ? <div className="network-decision"><strong>{tr("Observed kernel route")}</strong><span>{lookup.matchedRoute.destination}/{lookup.matchedRoute.prefixLen}</span><span className="network-flow-connector" aria-hidden="true" /><span>{lookup.interfaceName}</span></div>
-        : <p className="runtime-notice">{mode === "setup" && profile && !context?.document ? tr("A valid connection document is required to explain its draft.") : tr("The address or running application rules are not known without a network check. No DNS query was sent.")}</p>}
+        : inEditor && context?.document ? null : <p className="runtime-notice">{mode === "setup" && profile && !context?.document ? tr("A valid profile is required to explain its rules.") : tr("The address or running application rules are not known without a network check. No DNS query was sent.")}</p>}
     </div>}
-    <p className="row-hint">{tr("Check current path tests the running network, not the saved or unsaved connection selected here.")}</p>
+    {!inEditor && <p className="row-hint">{tr("Check current path tests the running network, not the saved or unsaved connection selected here.")}</p>}
     {probeError && <p className="save-notice" role="alert">{tr(probeError)}</p>}
     {probe && <section className="network-probe-result" aria-live="polite">
       <h4>{probe.scope === "systemProxy" ? tr("Checked through the current user proxy") : tr("Checked through the current system route")}</h4>
@@ -139,5 +145,5 @@ export default function RouteTracePanel({ mode, context, profile }: {
         <small>{tr(({ healthy: "Reachable", failed: "Failed", unknown: "Unknown" })[stage.outcome])}</small>
       </li>)}</ol>
     </section>}
-  </section>;
+  </section>{renderRules?.(decision)}</>;
 }
