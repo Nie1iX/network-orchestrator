@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { useT } from "../../i18n";
-import type { NetworkEditorState, ProfileEditorSession } from "../../profileEditing";
+import type { NetworkEditorState } from "../../profileEditing";
 import type { NetworkInterface, Profile, TunnelStatus } from "../../types";
 import Modal from "../Modal";
 import ProfileDocumentEditor from "./ProfileDocumentEditor";
@@ -17,9 +17,7 @@ interface Props {
 
 export default function ProfileRoutingModal({ profile, status, interfaces, onSaved, onStateChange, onClose }: Props) {
   const t = useT();
-  const [session, setSession] = useState<ProfileEditorSession | null>(null);
-  const dirty = session?.dirty ?? false;
-  const busy = session?.busy ?? false;
+  const [{ dirty, busy }, setEditorState] = useState<NetworkEditorState>({ dirty: false, busy: false });
   useEffect(() => onStateChange({ dirty, busy }), [dirty, busy, onStateChange]);
   useEffect(() => () => onStateChange({ dirty: false, busy: false }), [onStateChange]);
 
@@ -29,7 +27,7 @@ export default function ProfileRoutingModal({ profile, status, interfaces, onSav
 
   return (
     <Modal open title={`${t("Routing rules")} — ${profile.name}`} onClose={() => void close()} maxWidth="1040px">
-      <ProfileDocumentEditor profile={profile} status={status} interfaces={interfaces} onSaved={onSaved} onSessionChange={setSession} />
+      <ProfileDocumentEditor profile={profile} status={status} interfaces={interfaces} onSaved={onSaved} onStateChange={setEditorState} />
     </Modal>
   );
 }

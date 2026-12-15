@@ -9,9 +9,12 @@ host VPNs, routes, DNS or proxy settings.
   opening a kernel table. NetBird's `internal` DNS scope is separate from its
   IP prefix; the container bridge starts collapsed. Check the IPv6 and
   default-route filters, then open Diagnostics for the existing route views.
-- Open **Profile actions → Routing rules** on an Xray profile. Expand a rule
-  inline to edit its condition or action. Drag a rule within its section or
-  use **Move up/down**; intervening rules must keep their relative priority.
+- Open **Profile actions → Routing rules** on an Xray profile. Enter one site
+  or selector per line in **Simple**. Switch to **Detailed** and verify that
+  new entries follow existing user rules and imported, pinned and conditional
+  rules are unchanged. Expand a rule inline to edit its condition or action.
+  Drag it within its section or use **Move up/down**; intervening rules must
+  keep their relative priority.
   System IP routes and DNS settings are separate. In **Advanced → Edit profile
   JSON**, verify that unrelated fields and protected references are unchanged.
 - On Linux, **Edit** on a saved Xray profile has no **Routing** tab. Under
@@ -29,9 +32,9 @@ host VPNs, routes, DNS or proxy settings.
   separate review and confirmation. Invalid JSON keeps the last valid list
   visible but disables rule changes and saving. Dismissing the discard prompt
   keeps the draft intact.
-- In the Xray editor, enter a site or IP to check the draft offline. Only a
-  certain match highlights a rule or the default. Changing the address or
-  drafting a different rule order must not leave the old rule highlighted.
+- In the detailed Xray editor, enter a site or IP and press **Check route** to
+  check the draft offline. Only a certain match highlights a rule or the default.
+  Changing the address or editing the draft clears the result until the next check.
   Earlier unresolved selectors must produce uncertainty, not a certain default.
   In Diagnostics, typing can perform an IP-only kernel lookup, never DNS/HTTPS
   probes.

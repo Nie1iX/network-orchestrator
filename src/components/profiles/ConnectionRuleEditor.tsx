@@ -1,8 +1,9 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { tr } from "../../i18n";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { tr, useLanguage } from "../../i18n";
 import { ChevronIcon, GripVerticalIcon } from "../../icons";
 import type { NetworkInterface, RouteCheckResult, RoutingLayer, SubscriptionEndpointInfo } from "../../types";
 import { type JsonValue, type ProfileDocument, changeRoutingRuleLayer, connectDocumentNode, moveRoutingRule, removeDocumentValue, setDocumentValue } from "../../profileDocument";
+import { normalizeRuleSelector } from "../../simpleRouting";
 import "./ConnectionRuleEditor.css";
 
 interface Props {
@@ -31,9 +32,9 @@ function getRules(document: ProfileDocument, layer?: RoutingLayer): Rule[] {
   ) : [];
 }
 function selectorKey(rule: Rule): string { return rule.key === "routes" ? "destination" : "selectors"; }
-function selector(rule: Rule): string {
+function selector(rule: Rule, separator = ", "): string {
   const value = rule.value[selectorKey(rule)];
-  return Array.isArray(value) ? value.join(", ") : String(value ?? rule.value.destination ?? "");
+  return Array.isArray(value) ? value.join(separator) : String(value ?? rule.value.destination ?? "");
 }
 function outputId(rule: Rule): string {
   const target = rule.value.target;
@@ -43,15 +44,6 @@ function outputId(rule: Rule): string {
     if (typeof target.kind === "string") return target.kind;
   }
   return rule.key === "routes" ? "proxy" : "";
-}
-function newSelectors(text: string): string[] {
-  return text.split(/[\n,]/).map((value) => value.trim()).filter(Boolean).map((value) => {
-    if (/^(?:domain|full|keyword|regexp|geosite|geoip|ip):/i.test(value) || /^(?:\d{1,3}\.){3}\d{1,3}(?:\/\d+)?$/.test(value) || /^(?=.*:.*:)[\da-f:.]+(?:\/\d+)?$/i.test(value)) return value;
-    const url = new URL(value.includes("://") ? value : `https://${value}`);
-    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("Enter a site or network without credentials.");
-    const host = url.hostname.replace(/^\[|\]$/g, "");
-    return host.includes(":") || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) ? host : `domain:${host}`;
-  });
 }
 function remainder(document: ProfileDocument): string {
   if (document.profile.backend === "mihomo") return tr("Defined by the native Mihomo configuration");
@@ -75,7 +67,8 @@ function SystemRoutes({ rules, connectionName, selectedPath, onSelect }: Pick<Pr
   </section>;
 }
 
-export default function ConnectionRuleEditor({ document, endpoints, interfaces, selectedPath, onSelect, onChange, disabled = false, explanation }: Props) {
+export default memo(function ConnectionRuleEditor({ document, endpoints, interfaces, selectedPath, onSelect, onChange, disabled = false, explanation }: Props) {
+  useLanguage();
   const xray = document.profile.backend === "xray";
   const policy = useMemo(() => ({ user: getRules(document, "user"), base: getRules(document, "base") }), [document]);
   const routes = useMemo(() => getRules(document), [document]);
@@ -138,7 +131,7 @@ export default function ConnectionRuleEditor({ document, endpoints, interfaces, 
   const addRule = () => {
     if (disabled || mihomo) return;
     try {
-      const selectors = newSelectors(draftSelector);
+      const selectors = draftSelector.split(/[\n,]/).map((value) => value.trim()).filter(Boolean).map(normalizeRuleSelector);
       const exit = exitLabels.get(draftExit);
       if (!selectors.length || !exit || exit.unavailable) return;
       if (!xray) {
@@ -175,10 +168,10 @@ export default function ConnectionRuleEditor({ document, endpoints, interfaces, 
   const conditionField = (rule: Rule) => {
     const key = selectorKey(rule);
     const text = selectorDraft?.path === rule.path && selectorDraft.encoded === JSON.stringify(rule.value[key])
-      ? selectorDraft.text : selector(rule);
-    return <label>{tr(rule.layer ? "Condition" : "IP network")}<textarea disabled={disabled} value={text} onChange={(event) => {
+      ? selectorDraft.text : selector(rule, "\n");
+    return <label>{tr(rule.layer ? "Condition" : "IP network")}<textarea rows={rule.layer ? 4 : undefined} disabled={disabled} value={text} onChange={(event) => {
       const text = event.target.value;
-      const value = rule.key === "routes" ? text : text.split(/[\n,]/).map((part) => part.trim()).filter(Boolean);
+      const value = rule.key === "routes" ? text : text.split("\n").map((line) => line.trim()).filter(Boolean);
       setSelectorDraft({ path: rule.path, text, encoded: JSON.stringify(value) });
       updateField(rule, key, value);
     }} /></label>;
@@ -199,7 +192,8 @@ export default function ConnectionRuleEditor({ document, endpoints, interfaces, 
     {mihomo && <p className="runtime-notice">{tr("Mihomo routing remains in its native configuration; Xray rules are not added here.")}</p>}
     {notice && <p className="save-notice" role="status">{notice}</p>}
     {adding && <div className="connection-rule-add">
-      <label>{tr(xray ? "Site or network" : "IP network")}<textarea autoFocus disabled={disabled} value={draftSelector} onChange={(event) => setDraftSelector(event.target.value)} placeholder={xray ? tr("example.com or 10.10.0.0/16") : tr("10.10.0.0/16")}/></label>
+      <label>{tr(xray ? "Site or network" : "IP network")}<textarea autoFocus disabled={disabled} value={draftSelector} onChange={(event) => setDraftSelector(event.target.value)} placeholder={xray ? tr("example.com or 10.10.0.0/16") : tr("10.10.0.0/16")} aria-describedby={xray ? "routing-rule-service-hint" : undefined} /></label>
+      {xray && <small id="routing-rule-service-hint">{tr("Put domains for one service in a single rule, separated by commas or new lines.")}</small>}
       {xray && <label>{tr("Action")}<select disabled={disabled} value={draftExit} onChange={(event) => setDraftExit(event.target.value)}>{outputOptions()}</select></label>}
       <button type="button" className="btn-sm" disabled={disabled || !draftSelector.trim()} onClick={addRule}>{tr("Create rule")}</button>
     </div>}
@@ -214,7 +208,8 @@ export default function ConnectionRuleEditor({ document, endpoints, interfaces, 
             const id = outputId(rule);
             const exit = exitLabels.get(id);
             const action = id === "block" ? tr("Block") : id === "direct" ? tr("Direct internet")
-              : id.startsWith("interface:") ? tr("Interface") : id === "proxy" || id.startsWith("node:") ? tr("Proxy") : tr("Unavailable output");
+              : id.startsWith("interface:") ? tr("Interface") : id.startsWith("node:") ? tr("Pinned node")
+              : id === "proxy" ? tr("Proxy") : tr("Unavailable output");
             const detail = id.startsWith("node:") || id.startsWith("interface:") ? exit?.label : null;
             const conditions = [
               typeof rule.value.port === "number" ? `${tr("Port")}: ${rule.value.port}` : null,
@@ -296,4 +291,4 @@ export default function ConnectionRuleEditor({ document, endpoints, interfaces, 
       }}><option value="">{tr("Backend default")}</option><option value="useIp">{tr("Use IP")}</option><option value="useIpv4">{tr("IPv4 only")}</option><option value="useIpv6">{tr("IPv6 only")}</option></select></label>
     </details>}
   </section>;
-}
+});

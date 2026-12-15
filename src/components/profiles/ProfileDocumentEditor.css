@@ -21,5 +21,13 @@
 .profile-editor-apply .save-notice button + button { margin-left: var(--sp-2); }
 .profile-editor-footer-note { margin-right: auto; align-self: center; font-size: var(--fs-xs); color: var(--text-muted); }
 .profile-document-session { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.routing-view-switch { align-self: flex-start; }
+.routing-view-switch [aria-pressed="true"] { border-color: var(--accent-border); color: var(--accent); background: var(--accent-dim); }
+.simple-routing { display: grid; gap: var(--sp-2); min-width: 0; }
+.simple-routing > p { margin: 0; }
+.simple-routing-lists { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3); }
+.simple-routing-lists label { display: grid; gap: var(--sp-1); min-width: 0; }
+.simple-routing-lists textarea { width: 100%; min-width: 0; resize: vertical; }
+@media (max-width: 680px) { .simple-routing-lists { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 760px) { .profile-editor-source textarea { min-height: 260px; } }
 @media (max-width: 600px) { .profile-editor-revisions { gap: var(--sp-2); flex-direction: column; } .profile-editor-footer-note { width: 100%; } }

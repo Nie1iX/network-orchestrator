@@ -3999,39 +3999,6 @@ a:focus-visible,
   color: var(--text-secondary);
 }
 
-.pinned-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
-}
-
-.pinned-list li {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  font-size: var(--fs-xs);
-}
-
-.pinned-node {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  color: var(--text-secondary);
-}
-
-.pinned-selectors {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-muted);
-}
-
 .pinned-add {
   display: flex;
   gap: var(--sp-2);
