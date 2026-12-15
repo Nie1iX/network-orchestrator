@@ -10,6 +10,10 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-15
+
+Core 0.21.0.
+
 ### Changed
 
 - Edit Block, Direct and Proxy lists in Simple view. Use Detailed for
