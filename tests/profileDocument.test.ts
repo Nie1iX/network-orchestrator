@@ -13,6 +13,7 @@ import {
   validateEndpointReferences,
   type ProfileDocument,
 } from "../src/profileDocument.ts";
+import { normalizeRuleSelector, simpleRoutingLists, updateSimpleRoutingLists } from "../src/simpleRouting.ts";
 
 const document = (profile: Record<string, unknown>): ProfileDocument =>
   ({ version: 1, profile }) as ProfileDocument;
@@ -206,6 +207,94 @@ test("moving a rule shifts intervening rules without changing their relative pri
   const layered = changeRoutingRuleLayer(moved, "user", 0, "base");
   assert.deepEqual(layered.profile.routing, { user: [third, first], base: [second] });
   assert.deepEqual(changeRoutingRuleLayer(layered, "base", 0, "base").profile.routing, layered.profile.routing);
+});
+
+test("simple routing deletes only the selected occurrences without changing precedence", () => {
+  const first = { selectors: ["shared.test", "remove.test", "stay.test"], target: { kind: "direct" } };
+  const block = { selectors: ["shared.test"], target: { kind: "block" } };
+  const duplicate = { selectors: ["shared.test"], target: { kind: "direct" } };
+  const proxy = { selectors: ["shared.test"], target: { kind: "proxy" } };
+  const routing = { user: [first, block, duplicate, proxy], base: [] };
+  const source = document({ backend: "xray", routing });
+  assert.deepEqual(simpleRoutingLists(source), {
+    block: "shared.test", direct: "shared.test\nremove.test\nstay.test\nshared.test", proxy: "shared.test",
+  });
+
+  const edited = updateSimpleRoutingLists(source, { direct: "stay.test\nshared.test" });
+  assert.deepEqual(edited.profile.routing, {
+    base: [], user: [{ ...first, selectors: ["shared.test", "stay.test"] }, block, proxy],
+  });
+});
+
+test("simple routing appends normalized additions in action order after existing rules", () => {
+  const direct = { selectors: ["domain:example.test"], target: { kind: "direct" } };
+  const block = { selectors: ["keyword:example"], target: { kind: "block" } };
+  const base = [{ selectors: ["geoip:private"], target: { kind: "proxy" } }];
+  const source = document({ backend: "xray", routing: { user: [direct, block], base } });
+  const edited = updateSimpleRoutingLists(source, {
+    proxy: "example.test", direct: "https://EXAMPLE.test/a\n192.0.2.0/24",
+    block: "example.test\nkeyword:example\nhttps://EXAMPLE.test/b\nregexp:^[a-z]{1,2}\\.test$\n# note, kept",
+  });
+  assert.deepEqual(edited.profile.routing, {
+    base, user: [
+      direct, block,
+      { selectors: ["domain:example.test", "regexp:^[a-z]{1,2}\\.test$", "# note, kept"], target: { kind: "block" } },
+      { selectors: ["192.0.2.0/24"], target: { kind: "direct" } },
+      { selectors: ["domain:example.test"], target: { kind: "proxy" } },
+    ],
+  });
+});
+
+test("simple routing preserves saved selector syntax and ignores formatting or line order", () => {
+  const selectors = ["  bare.test  ", "# Keep, literally", "regexp:^x{1,2}$", "domain:example.test", "bare.test"];
+  const source = document({ backend: "xray", routing: { user: [{ selectors, target: { kind: "proxy" } }], base: [] } });
+  assert.equal(simpleRoutingLists(source).proxy, selectors.join("\n"));
+  assert.equal(updateSimpleRoutingLists(source, { proxy: " \r\nexample.test\r\nregexp:^x{1,2}$\r\nbare.test\r\n# Keep, literally\r\nbare.test\r\n" }), source);
+  assert.equal(updateSimpleRoutingLists(source, {}), source);
+});
+
+test("simple routing leaves base, node, interface, qualified and opaque rows hidden and intact", () => {
+  const base = [{ selectors: ["drop.test"], target: { kind: "block" } }];
+  const visible = { selectors: ["drop.test"], target: { kind: "block" }, port: null, network: null };
+  const hidden = [
+    { selectors: ["node.test"], target: { kind: "node", endpointKey: "deadbeefdeadbeef" } },
+    { selectors: ["interface.test"], target: { kind: "interface", interfaceName: "wg0" } },
+    { selectors: ["port.test"], target: { kind: "block" }, port: 443 },
+    { selectors: ["transport.test"], target: { kind: "direct" }, network: "udp" },
+    { selectors: ["opaque.test"], target: { kind: "proxy", custom: true } },
+    { selectors: ["opaque.test"], target: { kind: "proxy" }, custom: true },
+    { selectors: ["regexp:line\nbreak"], target: { kind: "block" } },
+    "opaque row",
+  ];
+  const source = document({ backend: "xray", routing: { user: [...hidden.slice(0, 2), visible, ...hidden.slice(2)], base } });
+  assert.deepEqual(simpleRoutingLists(source), { block: "drop.test", direct: "", proxy: "" });
+  const edited = updateSimpleRoutingLists(source, { block: "" });
+  assert.deepEqual(edited.profile.routing, { user: hidden, base });
+
+  const otherBackend = document({ ...source.profile, backend: "mihomo" });
+  assert.deepEqual(simpleRoutingLists(otherBackend), { block: "", direct: "", proxy: "" });
+  assert.equal(updateSimpleRoutingLists(otherBackend, { block: "new.test" }), otherBackend);
+});
+
+test("single-selector normalization keeps explicit selectors and rejects invalid input without echoing it", () => {
+  assert.equal(normalizeRuleSelector("https://[2001:db8::1]:443/path"), "2001:db8::1");
+  assert.equal(normalizeRuleSelector("2001:db8::/32"), "2001:db8::/32");
+  assert.equal(normalizeRuleSelector("geosite:category@attr"), "geosite:category@attr");
+  assert.equal(normalizeRuleSelector("BÜCHER.test"), "domain:xn--bcher-kva.test");
+  const source = document({ backend: "xray" });
+  assert.equal(updateSimpleRoutingLists(source, { direct: " \n\n" }), source);
+  assert.deepEqual(updateSimpleRoutingLists(source, { direct: "host.test" }).profile.routing, {
+    base: [], user: [{ selectors: ["domain:host.test"], target: { kind: "direct" } }],
+  });
+  const userOnly = document({ backend: "xray", routing: { user: [] } });
+  assert.deepEqual(updateSimpleRoutingLists(userOnly, { direct: "host.test" }).profile.routing, {
+    user: [{ selectors: ["domain:host.test"], target: { kind: "direct" } }],
+  });
+  for (const invalid of ["https://user:secret@example.test", "https://[secret", "ftp://example.test"]) {
+    const error = { message: "Enter a site or network without credentials." };
+    assert.throws(() => normalizeRuleSelector(invalid), error);
+    assert.throws(() => updateSimpleRoutingLists(source, { direct: `new.test\n${invalid}` }), error);
+  }
 });
 
 test("rewiring an interface preserves its DNS family and traffic conditions", () => {

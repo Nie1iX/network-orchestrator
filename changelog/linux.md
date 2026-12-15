@@ -10,6 +10,13 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+### Changed
+
+- Edit Block, Direct and Proxy lists in Simple view. Use Detailed for
+  priority, pinned servers and advanced rules, and check a destination on demand.
+- Manage pinned servers in Routing rules. Edit each domain or other condition
+  on its own line.
+
 ## [0.23.1] - 2026-12-14
 
 Core 0.21.0.

@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { confirm } from "@tauri-apps/plugin-dialog";
-import type { ProfileEditorSession } from "../../profileEditing";
+import type { NetworkEditorState, ProfileEditorSession } from "../../profileEditing";
 import Skeleton from "../ui/Skeleton";
 import OverflowMenu from "../ui/OverflowMenu";
 import ConnectionRuleEditor from "./ConnectionRuleEditor";
@@ -9,6 +9,7 @@ import RouteTracePanel from "../RouteTracePanel";
 import { tr, useLanguage } from "../../i18n";
 import { documentDiff, parseProfileDocument, rebaseSubscriptionDraft, validateEndpointReferences, type DocumentIssue, type ProfileDocument } from "../../profileDocument";
 import { locateDocumentPointer } from "../../profileDocumentLocation";
+import { SIMPLE_ROUTING_ACTIONS, simpleRoutingLists, updateSimpleRoutingLists, type SimpleRoutingAction } from "../../simpleRouting";
 import type { NetworkInterface, Profile, RouteCheckResult, SubscriptionEndpointInfo, TunnelStatus } from "../../types";
 import "./ProfileDocumentEditor.css";
 
@@ -31,15 +32,27 @@ interface Props {
   status: TunnelStatus | undefined;
   interfaces: NetworkInterface[];
   onSaved: (applied?: boolean) => Promise<void>;
-  onSessionChange?: (session: ProfileEditorSession | null) => void;
+  onStateChange: (state: NetworkEditorState) => void;
 }
 
-export default function ProfileDocumentEditor({ profile, status, interfaces, onSaved, onSessionChange }: Props) {
+interface EditorDraft {
+  text: string;
+  lastValid: ProfileDocument;
+  issues: DocumentIssue[];
+}
+
+function fromDocument(document: ProfileDocument): EditorDraft {
+  return { text: JSON.stringify(document, null, 2), lastValid: document, issues: [] };
+}
+
+export default function ProfileDocumentEditor({ profile, status, interfaces, onSaved, onStateChange }: Props) {
   useLanguage();
   const profileId = profile.id;
   const [snapshot, setSnapshot] = useState<EditorSnapshot | null>(null);
-  const [draft, setDraft] = useState<{ text: string; lastValid: ProfileDocument } | null>(null);
+  const [draft, setDraft] = useState<EditorDraft | null>(null);
   const [showJson, setShowJson] = useState(false);
+  const [simple, setSimple] = useState(true);
+  const [simpleEdits, setSimpleEdits] = useState<Partial<Record<SimpleRoutingAction, string>>>({});
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ text: string; revision: string; result: EditorPreview } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -52,15 +65,25 @@ export default function ProfileDocumentEditor({ profile, status, interfaces, onS
   const textInput = useRef<HTMLTextAreaElement>(null);
   const pendingTextJump = useRef(false);
   const text = draft?.text ?? "";
-  const parsed = useMemo(() => parseProfileDocument(text), [text]);
-  const referenceIssues = useMemo(() => draft && snapshot ? validateEndpointReferences(draft.lastValid, snapshot.endpoints, snapshot.document) : [], [draft, snapshot]);
-  const dirty = Boolean(snapshot && text !== JSON.stringify(snapshot.document, null, 2));
-  const currentPreview = preview?.text === text && preview.revision === snapshot?.revision ? preview.result : null;
-  const changedPaths = showJson ? currentPreview?.changedPaths ?? (dirty && snapshot && draft ? documentDiff(snapshot.document, draft.lastValid) : []) : [];
-  const issues = [...new Map(
-    [...parsed.issues, ...referenceIssues, ...(currentPreview?.issues ?? [])]
+  const lastValid = draft?.lastValid;
+  const validDocument = draft && draft.issues.length === 0 ? draft.lastValid : null;
+  const isXray = lastValid?.profile.backend === "xray";
+  const lists = useMemo(() => simple && isXray && lastValid ? simpleRoutingLists(lastValid) : null, [simple, isXray, lastValid]);
+  const simpleDirty = Boolean(lists && SIMPLE_ROUTING_ACTIONS.some((action) => simpleEdits[action] !== undefined && simpleEdits[action] !== lists[action]));
+  const savedText = useMemo(() => snapshot && JSON.stringify(snapshot.document, null, 2), [snapshot]);
+  const savedDocument = snapshot?.document;
+  const endpoints = snapshot?.endpoints;
+  const referenceIssues = useMemo(() => lastValid && savedDocument && endpoints
+    ? validateEndpointReferences(lastValid, endpoints, savedDocument) : [], [lastValid, endpoints, savedDocument]);
+  const dirty = simpleDirty || savedText !== null && text !== savedText;
+  const currentPreview = !simpleDirty && preview?.text === text && preview.revision === snapshot?.revision ? preview.result : null;
+  const changedPaths = useMemo(() => showJson ? currentPreview?.changedPaths
+    ?? (dirty && savedDocument && lastValid ? documentDiff(savedDocument, lastValid) : []) : [],
+    [showJson, currentPreview, dirty, savedDocument, lastValid]);
+  const issues = useMemo(() => [...new Map(
+    [...(draft?.issues ?? []), ...referenceIssues, ...(currentPreview?.issues ?? [])]
       .map((issue) => [JSON.stringify([issue.path, issue.severity, issue.message]), issue] as const),
-  ).values()];
+  ).values()], [draft?.issues, referenceIssues, currentPreview]);
   const hasErrors = issues.some((issue) => issue.severity === "error");
   const visibleIssues = issues.filter((issue) => issue.severity === "error" || issue.proxyExit);
   const otherWarnings = issues.filter((issue) => issue.severity === "warning" && !issue.proxyExit);
@@ -68,11 +91,10 @@ export default function ProfileDocumentEditor({ profile, status, interfaces, onS
   const canRebase = snapshot?.document.profile.backend === "xray" && Boolean(snapshot.document.profile.subscription);
 
   const session: ProfileEditorSession = useMemo(() => ({
-    profileId, document: parsed.document, revision: snapshot?.revision ?? null,
+    profileId, document: validDocument, revision: snapshot?.revision ?? null,
     runningRevision: appliedRevision, endpoints: snapshot?.endpoints ?? [], dirty, busy,
-  }), [profileId, parsed.document, snapshot?.revision, snapshot?.endpoints, appliedRevision, dirty, busy]);
-  useEffect(() => onSessionChange?.(session), [session, onSessionChange]);
-  useEffect(() => () => onSessionChange?.(null), [profileId, onSessionChange]);
+  }), [profileId, validDocument, snapshot?.revision, snapshot?.endpoints, appliedRevision, dirty, busy]);
+  useEffect(() => onStateChange({ dirty, busy }), [dirty, busy, onStateChange]);
 
   useEffect(() => {
     let cancelled = false;
@@ -80,7 +102,8 @@ export default function ProfileDocumentEditor({ profile, status, interfaces, onS
     invoke<EditorSnapshot>("get_profile_document", { id: profileId }).then((value) => {
       if (cancelled) return;
       setSnapshot(value);
-      setDraft({ text: JSON.stringify(value.document, null, 2), lastValid: value.document });
+      setDraft(fromDocument(value.document));
+      setSimpleEdits({});
       setAppliedRevision(value.runningRevision);
       setPreview(null);
       setSavedPaths([]);
@@ -101,45 +124,74 @@ export default function ProfileDocumentEditor({ profile, status, interfaces, onS
     }
   }, [selectedPath, showJson]);
 
-  const updateText = (next: string) => {
-    const result = parseProfileDocument(next);
-    setDraft((previous) => previous ? { text: next, lastValid: result.document ?? previous.lastValid } : previous);
+  const updateDraft = useCallback((next: EditorDraft) => {
+    setDraft(next);
     setPreview(null);
     setError(null);
     setConfirmApply(false);
+  }, []);
+  const updateDocument = useCallback((document: ProfileDocument) => updateDraft(fromDocument(document)), [updateDraft]);
+  const updateText = (next: string) => {
+    if (!draft) return;
+    const result = parseProfileDocument(next);
+    updateDraft({ text: next, lastValid: result.document ?? draft.lastValid, issues: result.issues });
+  };
+  const finishSimpleEdits = () => {
+    if (!draft || !Object.keys(simpleEdits).length) return draft;
+    try {
+      const updated = simpleDirty ? updateSimpleRoutingLists(draft.lastValid, simpleEdits) : draft.lastValid;
+      setSimpleEdits({});
+      if (updated === draft.lastValid) return draft;
+      const next = fromDocument(updated);
+      updateDraft(next);
+      return next;
+    } catch {
+      setError(tr("Enter a site or network without credentials."));
+      return null;
+    }
+  };
+  const changeView = (next: boolean) => {
+    if (next === simple || !finishSimpleEdits()) return;
+    setSelectedPath(null);
+    setSimple(next);
   };
   const selectTextPath = (path: string) => {
+    const next = finishSimpleEdits();
+    if (!next) return;
     pendingTextJump.current = true;
     setSelectedPath(path);
     setShowJson(true);
-    const range = locateDocumentPointer(text, path);
-    if (range && textInput.current) {
-      textInput.current.focus();
-      textInput.current.setSelectionRange(range.start, range.end);
-      pendingTextJump.current = false;
+    if (showJson && textInput.current) {
+      const range = locateDocumentPointer(next.text, path);
+      if (range) {
+        textInput.current.focus();
+        textInput.current.setSelectionRange(range.start, range.end);
+        pendingTextJump.current = false;
+      }
     }
   };
-  const currentDraft = async (base: EditorSnapshot, document: ProfileDocument) => {
-    if (!canRebase) return { base, document, text };
+  const currentDraft = async (base: EditorSnapshot, source: EditorDraft) => {
+    const document = source.lastValid;
+    if (!canRebase) return { base, document, text: source.text };
     const latest = await invoke<EditorSnapshot>("get_profile_document", { id: profileId });
-    if (latest.revision === base.revision) return { base, document, text };
+    if (latest.revision === base.revision) return { base, document, text: source.text };
     const rebased = rebaseSubscriptionDraft(base.document, document, latest.document, latest.endpoints);
     if (!rebased) throw new Error(tr("The saved profile changed and could not be merged with your draft. Your edits are still in the editor."));
-    const rebasedText = JSON.stringify(rebased, null, 2);
+    const next = fromDocument(rebased);
     setSnapshot(latest);
-    setDraft({ text: rebasedText, lastValid: rebased });
-    setPreview(null);
-    setConfirmApply(false);
+    updateDraft(next);
     if (validateEndpointReferences(rebased, latest.endpoints, latest.document).some((issue) => issue.severity === "error")) return null;
-    return { base: latest, document: rebased, text: rebasedText };
+    return { base: latest, document: rebased, text: next.text };
   };
   const validate = async () => {
-    if (!snapshot || !parsed.document || busy) return;
+    if (!snapshot || !validDocument || busy) return;
+    const source = finishSimpleEdits();
+    if (!source) return;
     setBusy(true);
     setError(null);
     setConfirmApply(false);
     try {
-      const current = await currentDraft(snapshot, parsed.document);
+      const current = await currentDraft(snapshot, source);
       if (!current) return;
       const result = await invoke<EditorPreview>("preview_profile_document", { id: profileId, document: current.document, expectedRevision: current.base.revision });
       setPreview({ text: current.text, revision: current.base.revision, result });
@@ -147,20 +199,20 @@ export default function ProfileDocumentEditor({ profile, status, interfaces, onS
     finally { setBusy(false); }
   };
   const save = async () => {
-    if (!snapshot || !parsed.document || !currentPreview?.valid || hasErrors || busy) return;
+    if (!snapshot || !draft || !validDocument || !currentPreview?.valid || hasErrors || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const current = await currentDraft(snapshot, parsed.document);
+      const current = await currentDraft(snapshot, draft);
       if (!current) return;
       const saved = await invoke<EditorSnapshot>("save_profile_document", { id: profileId, document: current.document, expectedRevision: current.base.revision });
       const paths = documentDiff(current.base.document, saved.document);
-      const normalized = JSON.stringify(saved.document, null, 2);
+      const normalized = fromDocument(saved.document);
       setSnapshot(saved);
-      setDraft({ text: normalized, lastValid: saved.document });
+      setDraft(normalized);
       setSavedPaths((previous) => [...new Set([...previous, ...paths])]);
       setNeedsApply((previous) => previous || isRunning && paths.length > 0);
-      setPreview(current.base === snapshot ? { text: normalized, revision: saved.revision, result: { ...currentPreview, changedPaths: paths } } : null);
+      setPreview(current.base === snapshot ? { text: normalized.text, revision: saved.revision, result: { ...currentPreview, changedPaths: paths } } : null);
       setConfirmApply(false);
       await onSaved();
     } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
@@ -184,17 +236,17 @@ export default function ProfileDocumentEditor({ profile, status, interfaces, onS
 
   const renderRules = (explanation: RouteCheckResult | null) => snapshot && draft && <ConnectionRuleEditor
     document={draft.lastValid} endpoints={snapshot.endpoints} interfaces={interfaces} selectedPath={selectedPath}
-    onSelect={setSelectedPath} onChange={(document) => updateText(JSON.stringify(document, null, 2))}
-    disabled={busy || !parsed.document} explanation={explanation}
+    onSelect={setSelectedPath} onChange={updateDocument}
+    disabled={busy || !validDocument} explanation={explanation}
   />;
   return <section className="profile-document-session" aria-label={tr("Routing rules")}>
     <header className="profile-editor-toolbar">
       <span className="profile-editor-footer-note">{busy ? tr("Working…") : dirty ? tr("Unsaved changes") : tr("Saving never reconnects the tunnel.")}</span>
       <div className="profile-editor-session-actions">
-        <button type="button" disabled={busy || !parsed.document || !canRebase && referenceIssues.some((issue) => issue.severity === "error")} onClick={() => { void validate(); }}>{tr("Check draft")}</button>
+        <button type="button" disabled={busy || !validDocument || !canRebase && referenceIssues.some((issue) => issue.severity === "error")} onClick={() => { void validate(); }}>{tr("Check draft")}</button>
         <button type="button" className="btn-primary" disabled={busy || !dirty || !currentPreview?.valid || hasErrors} onClick={() => { void save(); }}>{tr("Save profile")}</button>
         {snapshot && <OverflowMenu title={tr("Advanced")} items={[
-          ...(!showJson ? [{ label: tr("Edit profile JSON"), onClick: () => setShowJson(true), disabled: busy }] : []),
+          ...(!showJson ? [{ label: tr("Edit profile JSON"), onClick: () => { if (finishSimpleEdits()) setShowJson(true); }, disabled: busy }] : []),
           ...(!showJson && selectedPath ? [{ label: tr("Show selected rule in JSON"), onClick: () => selectTextPath(selectedPath), disabled: busy }] : []),
           { label: tr("Reload saved profile"), disabled: busy, onClick: async () => {
             if (!dirty || await confirm(tr("Discard unsaved profile changes?"), { kind: "warning" })) setReload((value) => value + 1);
@@ -207,7 +259,11 @@ export default function ProfileDocumentEditor({ profile, status, interfaces, onS
       {showJson && <div className="profile-editor-toolbar">
         <button type="button" className="btn-sm" onClick={() => setShowJson(false)}>{tr("Back to rules")}</button>
       </div>}
-      {!parsed.document && <div className="save-notice" role="alert">{tr("Invalid JSON: rules show the last valid draft and cannot be edited or saved.")}</div>}
+      {!validDocument && <div className="save-notice" role="alert">{tr("Invalid JSON: rules show the last valid draft and cannot be edited or saved.")}</div>}
+      {!showJson && isXray && <div className="segmented routing-view-switch" role="group" aria-label={tr("Routing view")}>
+        <button type="button" className="btn-sm" aria-pressed={simple} disabled={busy} onClick={() => changeView(true)}>{tr("Simple")}</button>
+        <button type="button" className="btn-sm" aria-pressed={!simple} disabled={busy} onClick={() => changeView(false)}>{tr("Detailed")}</button>
+      </div>}
       {visibleIssues.length > 0 && <section className="profile-editor-issues" aria-label={tr("Validation issues")}>
         {visibleIssues.map((issue, index) => <div key={`${issue.path}-${index}`} className="save-notice" role={issue.severity === "error" ? "alert" : undefined}>
           <span>{tr(issue.message, issue.proxyExit)}</span>
@@ -219,9 +275,21 @@ export default function ProfileDocumentEditor({ profile, status, interfaces, onS
         {showJson ? <section className="profile-editor-source">
           <div className="profile-editor-source-head"><label htmlFor="profile-document-json">{tr("Profile JSON")}</label>{selectedPath && <code>{selectedPath}</code>}</div>
           <textarea ref={textInput} id="profile-document-json" spellCheck={false} value={text} disabled={busy} onChange={(event) => updateText(event.target.value)} />
-        </section> : draft.lastValid.profile.backend === "xray"
-          ? <RouteTracePanel mode="setup" context={session} profile={profile} renderRules={renderRules} />
-          : renderRules(null)}
+        </section> : lists ? <section className="simple-routing">
+          <p className="row-hint">{tr("One site or selector per line. New entries come after existing user rules; use Detailed for priority, imported rules and pinned nodes.")}</p>
+          <div className="simple-routing-lists">
+            {SIMPLE_ROUTING_ACTIONS.map((action) => <label key={action}>
+              <span>{tr(action === "block" ? "Block" : action === "direct" ? "Direct" : "Proxy")}</span>
+              <textarea rows={9} spellCheck={false} autoComplete="off" disabled={busy || !validDocument}
+                value={simpleEdits[action] ?? lists[action]} onChange={(event) => {
+                  const value = event.target.value;
+                  setSimpleEdits((previous) => ({ ...previous, [action]: value }));
+                  setError(null);
+                  setConfirmApply(false);
+                }} />
+            </label>)}
+          </div>
+        </section> : isXray ? <RouteTracePanel mode="setup" context={session} profile={profile} renderRules={renderRules} /> : renderRules(null)}
       </div>
       {currentPreview && <div className="runtime-notice" role="status">{currentPreview.valid ? currentPreview.daemonValidated ? tr("The daemon accepted the generated configuration.") : draft.lastValid.profile.backend === "mihomo" ? tr("Local profile validation passed; privileged validation was not performed.") : tr("Local profile validation passed. Privileged Xray validation was not performed for this backend.") : tr("The draft was rejected. Nothing was saved or reconnected.")}</div>}
       {otherWarnings.length > 0 && <details className="profile-editor-diff">
