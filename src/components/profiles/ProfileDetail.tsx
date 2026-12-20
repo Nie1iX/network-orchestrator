@@ -17,7 +17,6 @@ import {
   AlwaysOnKind,
   AlwaysOnListResult,
   DomainRouteTarget,
-  RoutingPolicy,
   RoutingRule,
   Profile,
   ProfileInspection,
@@ -117,8 +116,7 @@ interface ProfileDetailProps {
   /** Linux failover: replace the ordered backup chain with these keys. */
   onSetBackups: (keys: string[]) => void;
   onSetAutoReturn: (enabled: boolean) => void;
-  onSetPinnedRoutes: (routing: RoutingPolicy) => void;
-  /** One failover save in flight (backups, auto-return or pins). */
+  /** One failover save in flight (backups or auto-return). */
   failoverBusy: boolean;
   /** Edits were saved while the tunnel ran: they apply on reconnect. */
   applyOnReconnect: boolean;
@@ -165,14 +163,11 @@ export default function ProfileDetail({
   onRoleChanged,
   onSetBackups,
   onSetAutoReturn,
-  onSetPinnedRoutes,
   failoverBusy,
   applyOnReconnect,
   onPolicySaved,
 }: ProfileDetailProps) {
   const t = useT();
-  const [pinVia, setPinVia] = useState("");
-  const [pinSelectors, setPinSelectors] = useState("");
   const [policyBusy, setPolicyBusy] = useState(false);
   const isBusy = profileBusy || policyBusy;
 
@@ -222,7 +217,7 @@ export default function ProfileDetail({
       ? Math.ceil((subscription.userInfo.expiresAtUnix * 1000 - Date.now()) / 86_400_000)
       : null;
 
-  // Linux multinode: ordered backups, auto-return and fail-closed node pins.
+  // Linux multinode: ordered backups and auto-return.
   const multinode = os === "linux" && Boolean(profile.subscription) && endpoints !== undefined;
   const backupRefs = subscription?.backupKeys ?? [];
   const backupOrder = new Map(backupRefs.map((ref, i) => [ref.key, i]));
@@ -235,8 +230,6 @@ export default function ProfileDetail({
       .find((ref) => ref.key === key)?.name ?? key;
   };
   const failover = status.failover ?? null;
-  const pinnedRoutes = profile.routing.user.flatMap((rule, index) =>
-    rule.target.kind === "node" ? [{ ...rule.target, selectors: rule.selectors, index }] : []);
   const liveEndpoints = endpoints?.filter((e) => !e.isMissing) ?? [];
 
   const moveBackup = (key: string, delta: number) => {
@@ -254,22 +247,6 @@ export default function ProfileDetail({
         : backupRefs.map((ref) => ref.key).filter((k) => k !== key),
     );
   };
-  const addPinnedRoute = () => {
-    const selectors = pinSelectors
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line !== "" && !line.startsWith("#"));
-    if (!pinVia || selectors.length === 0) return;
-    onSetPinnedRoutes({
-      ...profile.routing,
-      user: [...profile.routing.user, { selectors, target: { kind: "node", endpointKey: pinVia } }],
-    });
-    setPinSelectors("");
-  };
-  const removePinnedRoute = (index: number) => {
-    onSetPinnedRoutes({ ...profile.routing, user: profile.routing.user.filter((_, i) => i !== index) });
-  };
-
   const openExternal = (url: string) => {
     if (isTauri()) {
       void openUrl(url);
@@ -863,7 +840,7 @@ export default function ProfileDetail({
           </div>
         )}
 
-        {(isLinuxXray || multinode || ruleSummary || profile.routes.length > 0 ||
+        {(isLinuxXray || ruleSummary || profile.routes.length > 0 ||
           (profile.backend === "xray" && profile.privateLanDirect) || profile.useSystemProxy) && (
           <div className="profile-detail-section">
             <div className="profile-detail-section-head">
@@ -901,75 +878,6 @@ export default function ProfileDetail({
                     </li>
                   ))}
                 </ul>
-              </div>
-            )}
-            {multinode && (
-              <div className="interface-section">
-                <h4>{t("detail.pinnedRoutes")}</h4>
-                <span className="profile-detail-hint">{tr("Matching traffic uses only the pinned node, with no fallback.")}</span>
-                {pinnedRoutes.length === 0 && (
-                  <span className="row-hint">{t("detail.pinnedEmpty")}</span>
-                )}
-                <ul className="pinned-list">
-                  {pinnedRoutes.map((route) => (
-                    <li key={route.index}>
-                      <span className="pinned-node">
-                        {endpointName(route.endpointKey)}
-                        {route.missing && (
-                          <span className="badge badge-external">
-                            {t("detail.missing")}
-                          </span>
-                        )}
-                      </span>
-                      <span className="pinned-selectors mono">
-                        {route.selectors.join(", ")}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn-ghost icon-btn"
-                        onClick={() => removePinnedRoute(route.index)}
-                        disabled={failoverBusy || isBusy}
-                        title={t("detail.unpinTitle")}
-                      >
-                        <CloseIcon size={12} />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-                <div className="pinned-add">
-                  <select
-                    aria-label={t("detail.pinVia")}
-                    value={pinVia}
-                    onChange={(e) => setPinVia(e.target.value)}
-                    disabled={failoverBusy || isBusy}
-                  >
-                    <option value="">{t("detail.pinVia")}</option>
-                    {liveEndpoints
-                      .filter((e) => !e.active)
-                      .map((e, i) => (
-                        <option key={e.key} value={e.key}>
-                          {endpointDisplay?.names[endpoints.indexOf(e)] ?? (e.name || `#${i + 1}`)}
-                        </option>
-                      ))}
-                  </select>
-                  <input
-                    type="text"
-                    value={pinSelectors}
-                    onChange={(e) => setPinSelectors(e.target.value)}
-                    aria-label={t("detail.domainRules")}
-                    placeholder={t("detail.pinSelectorsPlaceholder")}
-                    disabled={failoverBusy || isBusy}
-                  />
-                  <button
-                    type="button"
-                    className="btn-sm btn-with-icon"
-                    onClick={addPinnedRoute}
-                    disabled={failoverBusy || isBusy || !pinVia || !pinSelectors.trim()}
-                  >
-                    <PlusIcon size={12} />
-                    {t("detail.pinAdd")}
-                  </button>
-                </div>
               </div>
             )}
           </div>

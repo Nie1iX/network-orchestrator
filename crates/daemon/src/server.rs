@@ -609,8 +609,16 @@ async fn handle<A: Authorizer>(
             .await?;
             for entry in document.entries.into_iter().filter(|entry| entry.enabled) {
                 let owner = entry.definition.owner();
+                let for_store = owner.clone();
+                let Ok(Some(definition)) = with_store(ctx, move |store| {
+                    store.enabled_definition(uid, &for_store)
+                })
+                .await
+                else {
+                    continue;
+                };
                 if with_core(ctx, move |core| {
-                    apply_definition(core, uid, &entry.definition).map(|_| ())
+                    apply_definition(core, uid, &definition).map(|_| ())
                 })
                 .await
                 .is_ok()

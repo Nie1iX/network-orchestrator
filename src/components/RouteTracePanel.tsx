@@ -58,13 +58,14 @@ export default function RouteTracePanel({ mode, context, profile, renderRules }:
     target: parsed.value, document: context?.document, revision: context?.revision, profileId: context?.profileId, mode, request,
   }), [parsed.value, context?.document, context?.revision, context?.profileId, mode, request]);
   const [explanation, setExplanation] = useState<{ query: typeof query; result: RouteCheckResult } | null>(null);
+  const [submitted, setSubmitted] = useState<{ query: typeof query } | null>(null);
   const decision = explanation?.query === query ? explanation.result : null;
 
   useEffect(() => {
     const id = ++explanationId.current;
     ++probeId.current;
     setExplanation(null); setLookup(null); setError(null); setProbe(null); setProbeError(null); setProbing(false); setExplaining(false);
-    if (!query.target) return;
+    if (!query.target || inEditor && submitted?.query !== query) return;
     const target = query.target;
     const timer = window.setTimeout(() => {
       if (query.mode === "setup" && query.document && query.revision) {
@@ -81,9 +82,9 @@ export default function RouteTracePanel({ mode, context, profile, renderRules }:
           .catch((failure: unknown) => { if (id === explanationId.current) setError(failure instanceof Error ? failure.message : String(failure)); })
           .finally(() => { if (id === explanationId.current) setExplaining(false); });
       }
-    }, 250);
+    }, inEditor ? 0 : 250);
     return () => { window.clearTimeout(timer); ++explanationId.current; ++probeId.current; };
-  }, [query, inEditor]);
+  }, [query, inEditor, submitted]);
 
   const check = async () => {
     if (!parsed.value || probing) return;
@@ -105,9 +106,14 @@ export default function RouteTracePanel({ mode, context, profile, renderRules }:
 
   return <><section className={`network-trace${inEditor ? " network-trace-editor" : ""}`} aria-label={tr("Explain a destination")}>
     {!inEditor && <header><h3>{tr("Why does this site take this path?")}</h3><p>{tr("Typing only explains rules. Network requests start only when you press Check current path.")}</p></header>}
-    <form className="network-trace-form" onSubmit={(event) => { event.preventDefault(); setRequest((value) => value + 1); }}>
+    <form className="network-trace-form" onSubmit={(event) => {
+      event.preventDefault();
+      if (!inEditor) setRequest((value) => value + 1);
+      else if (query.target && query.document && query.revision && !explaining && !context?.busy) setSubmitted({ query });
+    }}>
       <label>{tr(inEditor ? "Check a site or IP" : "Site or IP")}<input value={input} onChange={(event) => setInput(event.target.value)} placeholder={tr("example.com or 10.10.0.5")} autoComplete="off" spellCheck={false} /></label>
-      {!inEditor && <button type="button" disabled={!parsed.value || probing} onClick={() => { void check(); }}>{probing ? tr("Checking…") : tr("Check current path")}</button>}
+      {inEditor ? <button type="submit" className="btn-sm" disabled={!query.target || !query.document || !query.revision || explaining || context?.busy}>{tr("Check route")}</button>
+        : <button type="button" disabled={!parsed.value || probing} onClick={() => { void check(); }}>{probing ? tr("Checking…") : tr("Check current path")}</button>}
     </form>
     {parsed.error && <p className="save-notice" role="alert">{tr(parsed.error)}</p>}
     {!inEditor && mode === "setup" && profile && <p className="row-hint">{tr("Configured rules of {name}", { name: profile.name })}{context?.dirty ? ` · ${tr("Unsaved changes")}` : ""}</p>}

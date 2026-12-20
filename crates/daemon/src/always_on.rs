@@ -1,26 +1,45 @@
 use crate::core::DaemonCore;
 use crate::validate::{validate_apply, validate_iface_name, validate_owner};
-use net_manager_core::daemon_protocol::AlwaysOnDefinition;
+use crate::xray_process::{decode_geo_asset, write_private_file, MAX_GEO_ASSET_BYTES};
+use base64::engine::general_purpose::STANDARD;
+use net_manager_core::daemon_protocol::{AlwaysOnDefinition, XrayGeoAssets};
 use net_manager_core::models::AppliedRoute;
 use net_manager_core::wireguard_config::parse_wireguard_config;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-const VERSION: u32 = 1;
+const LEGACY_VERSION: u32 = 1;
+const VERSION_WITH_GEO: u32 = 2;
 const FILE: &str = "definitions.json";
 const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ENTRIES: usize = 32;
+const MAX_GEO_BYTES_PER_UID: u64 = 256 * 1024 * 1024;
+const GEO_FILES: [&str; 2] = ["geoip", "geosite"];
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct GeoFiles {
+    slot: usize,
+    sizes: [u64; 2],
+}
+
+struct PendingGeoFiles {
+    files: GeoFiles,
+    data: [Option<Vec<u8>>; 2],
+}
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredEntry {
     pub enabled: bool,
     pub definition: AlwaysOnDefinition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    geo_files: Option<GeoFiles>,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -34,7 +53,7 @@ pub struct AlwaysOnDocument {
 impl Default for AlwaysOnDocument {
     fn default() -> Self {
         Self {
-            version: VERSION,
+            version: LEGACY_VERSION,
             paused: false,
             entries: Vec::new(),
         }
@@ -215,7 +234,10 @@ pub fn replay(core: &mut DaemonCore, store: &AlwaysOnStore) -> io::Result<Replay
                 }
                 continue;
             }
-            match apply_definition(core, uid, &entry.definition) {
+            let result = store
+                .restore_definition(uid, entry)
+                .and_then(|definition| apply_definition(core, uid, &definition));
+            match result {
                 Ok(true) => report.started += 1,
                 Ok(false) => report.already_active += 1,
                 Err(_) => report.failed += 1,
@@ -282,7 +304,30 @@ impl AlwaysOnStore {
         }
         let document: AlwaysOnDocument =
             serde_json::from_slice(&bytes).map_err(|_| invalid_data())?;
-        if document.version != VERSION || document.entries.len() > MAX_ENTRIES {
+        if !matches!(document.version, LEGACY_VERSION | VERSION_WITH_GEO)
+            || document.entries.len() > MAX_ENTRIES
+        {
+            return Err(invalid_data());
+        }
+        let mut used_slots = [false; MAX_ENTRIES];
+        let mut geo_bytes = 0;
+        for entry in &document.entries {
+            if let Some(files) = entry.geo_files {
+                if document.version == LEGACY_VERSION
+                    || !matches!(&entry.definition, AlwaysOnDefinition::XrayTun(p) if p.geo_assets.is_none())
+                    || files.sizes == [0, 0]
+                    || files.sizes.iter().any(|&size| size > MAX_GEO_ASSET_BYTES)
+                {
+                    return Err(invalid_data());
+                }
+                let used = used_slots.get_mut(files.slot).ok_or_else(invalid_data)?;
+                if std::mem::replace(used, true) {
+                    return Err(invalid_data());
+                }
+                geo_bytes += files.sizes.iter().sum::<u64>();
+            }
+        }
+        if geo_bytes > MAX_GEO_BYTES_PER_UID {
             return Err(invalid_data());
         }
         Ok(document)
@@ -312,14 +357,20 @@ impl AlwaysOnStore {
             .collect())
     }
 
-    pub fn insert(&self, uid: u32, definition: AlwaysOnDefinition) -> io::Result<bool> {
+    pub fn insert(&self, uid: u32, mut definition: AlwaysOnDefinition) -> io::Result<bool> {
         let mut document = self.load_uid(uid)?;
-        if let Some(entry) = document
+        let owner = definition.owner();
+        let pending = if let Some(entry) = document
             .entries
             .iter_mut()
-            .find(|entry| entry.definition.owner() == definition.owner())
+            .find(|entry| entry.definition.owner() == owner)
         {
-            if entry.definition != definition {
+            let same = if entry.geo_files.is_some() {
+                self.restore_definition(uid, entry.clone())? == definition
+            } else {
+                entry.definition == definition
+            };
+            if !same {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     "definition differs",
@@ -329,17 +380,123 @@ impl AlwaysOnStore {
                 return Ok(false);
             }
             entry.enabled = true;
+            None
         } else {
             if document.entries.len() >= MAX_ENTRIES {
                 return Err(invalid_data());
             }
+            let pending = if let AlwaysOnDefinition::XrayTun(profile) = &mut definition {
+                match profile.geo_assets.take() {
+                    Some(assets)
+                        if assets.geoip_dat_b64.is_some() || assets.geosite_dat_b64.is_some() =>
+                    {
+                        Some(Self::prepare_geo_files(&document, assets)?)
+                    }
+                    unchanged => {
+                        profile.geo_assets = unchanged;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let geo_files = pending.as_ref().map(|pending| pending.files);
+            if geo_files.is_some() {
+                document.version = VERSION_WITH_GEO;
+            }
             document.entries.push(StoredEntry {
                 enabled: true,
                 definition,
+                geo_files,
+            });
+            pending
+        };
+        self.save(uid, &document, pending)?;
+        Ok(true)
+    }
+
+    fn geo_path(&self, uid: u32, slot: usize, name: &str) -> PathBuf {
+        self.uid_dir(uid).join(format!("geo-{slot}-{name}.dat"))
+    }
+
+    fn remove_geo_files(&self, uid: u32, slot: usize) -> io::Result<()> {
+        for name in GEO_FILES {
+            match fs::remove_file(self.geo_path(uid, slot, name)) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
+    }
+
+    fn prepare_geo_files(
+        document: &AlwaysOnDocument,
+        assets: XrayGeoAssets,
+    ) -> io::Result<PendingGeoFiles> {
+        let decode = |asset: Option<String>| asset.as_deref().map(decode_geo_asset).transpose();
+        let data = [
+            decode(assets.geoip_dat_b64)?,
+            decode(assets.geosite_dat_b64)?,
+        ];
+        let sizes = data
+            .each_ref()
+            .map(|bytes| bytes.as_ref().map_or(0, |b| b.len() as u64));
+
+        let mut used_slots = [false; MAX_ENTRIES];
+        let mut total = sizes.iter().sum::<u64>();
+        for files in document.entries.iter().filter_map(|entry| entry.geo_files) {
+            used_slots[files.slot] = true;
+            total += files.sizes.iter().sum::<u64>();
+        }
+        if total > MAX_GEO_BYTES_PER_UID {
+            return Err(io::Error::from(io::ErrorKind::FileTooLarge));
+        }
+        let slot = used_slots
+            .iter()
+            .position(|used| !used)
+            .ok_or_else(invalid_data)?;
+        Ok(PendingGeoFiles {
+            files: GeoFiles { slot, sizes },
+            data,
+        })
+    }
+
+    fn restore_definition(&self, uid: u32, entry: StoredEntry) -> io::Result<AlwaysOnDefinition> {
+        let mut definition = entry.definition;
+        if let Some(files) = entry.geo_files {
+            let AlwaysOnDefinition::XrayTun(profile) = &mut definition else {
+                return Err(invalid_data());
+            };
+            let read = |index: usize| {
+                read_geo_file(
+                    &self.geo_path(uid, files.slot, GEO_FILES[index]),
+                    files.sizes[index],
+                )
+            };
+            profile.geo_assets = Some(XrayGeoAssets {
+                geoip_dat_b64: read(0)?,
+                geosite_dat_b64: read(1)?,
             });
         }
-        self.save(uid, &document)?;
-        Ok(true)
+        Ok(definition)
+    }
+
+    pub(crate) fn enabled_definition(
+        &self,
+        uid: u32,
+        owner: &str,
+    ) -> io::Result<Option<AlwaysOnDefinition>> {
+        let document = self.load_uid(uid)?;
+        if document.paused {
+            return Ok(None);
+        }
+        document
+            .entries
+            .into_iter()
+            .find(|entry| entry.enabled && entry.definition.owner() == owner)
+            .map(|entry| self.restore_definition(uid, entry))
+            .transpose()
     }
 
     pub fn disable(&self, uid: u32, owner: &str) -> io::Result<bool> {
@@ -352,42 +509,65 @@ impl AlwaysOnStore {
             return Ok(false);
         };
         entry.enabled = false;
-        self.save(uid, &document)?;
+        self.save(uid, &document, None)?;
         Ok(true)
     }
 
     pub fn remove(&self, uid: u32, owner: &str) -> io::Result<bool> {
         let mut document = self.load_uid(uid)?;
-        let before = document.entries.len();
-        document
+        let Some(index) = document
             .entries
-            .retain(|entry| entry.definition.owner() != owner);
-        if document.entries.len() == before {
+            .iter()
+            .position(|entry| entry.definition.owner() == owner)
+        else {
             return Ok(false);
+        };
+        let removed = document.entries.remove(index);
+        self.save(uid, &document, None)?;
+        if let Some(files) = removed.geo_files {
+            self.remove_geo_files(uid, files.slot)?;
+            fs::File::open(self.uid_dir(uid))?.sync_all()?;
         }
-        self.save(uid, &document)?;
         Ok(true)
     }
 
     pub fn pause(&self, uid: u32) -> io::Result<()> {
         let mut document = self.load_uid(uid)?;
         document.paused = true;
-        self.save(uid, &document)
+        self.save(uid, &document, None)
     }
 
     pub fn resume(&self, uid: u32) -> io::Result<()> {
         let mut document = self.load_uid(uid)?;
         document.paused = false;
-        self.save(uid, &document)
+        self.save(uid, &document, None)
     }
 
-    fn save(&self, uid: u32, document: &AlwaysOnDocument) -> io::Result<()> {
-        check_private_dir(&self.root, true)?;
-        let dir = self.uid_dir(uid);
-        check_private_dir(&dir, true)?;
+    fn save(
+        &self,
+        uid: u32,
+        document: &AlwaysOnDocument,
+        pending: Option<PendingGeoFiles>,
+    ) -> io::Result<()> {
         let bytes = serde_json::to_vec(document).map_err(|_| invalid_data())?;
         if bytes.len() > MAX_DOCUMENT_BYTES {
             return Err(io::Error::from(io::ErrorKind::FileTooLarge));
+        }
+        check_private_dir(&self.root, true)?;
+        let dir = self.uid_dir(uid);
+        check_private_dir(&dir, true)?;
+        let directory = fs::File::open(&dir)?;
+        if let Some(pending) = pending {
+            let slot = pending.files.slot;
+            // An interrupted registration may have left files in this unreferenced slot.
+            self.remove_geo_files(uid, slot)?;
+            for (name, data) in GEO_FILES.into_iter().zip(pending.data) {
+                if let Some(data) = data {
+                    write_private_file(&self.geo_path(uid, slot, name), &data)?;
+                }
+            }
+            // The metadata must not become durable before its asset files.
+            directory.sync_all()?;
         }
         let path = self.path(uid);
         let temp = dir.join("definitions.json.tmp");
@@ -402,8 +582,36 @@ impl AlwaysOnStore {
         file.write_all(&bytes)?;
         file.sync_all()?;
         fs::rename(&temp, path)?;
-        fs::File::open(dir)?.sync_all()
+        directory.sync_all()
     }
+}
+
+fn read_geo_file(path: &Path, size: u64) -> io::Result<Option<String>> {
+    if size == 0 {
+        return Ok(None);
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.uid() != current_uid()
+        || metadata.mode() & 0o077 != 0
+        || metadata.len() != size
+    {
+        return Err(invalid_data());
+    }
+    let mut encoded = base64::write::EncoderWriter::new(
+        Vec::with_capacity(4 * (size as usize).div_ceil(3)),
+        &STANDARD,
+    );
+    if io::copy(&mut file.take(size + 1), &mut encoded)? != size {
+        return Err(invalid_data());
+    }
+    Ok(Some(
+        String::from_utf8(encoded.finish()?).map_err(|_| invalid_data())?,
+    ))
 }
 
 pub(crate) fn check_private_dir(path: &Path, create: bool) -> io::Result<bool> {
@@ -575,6 +783,102 @@ mod tests {
         assert!(!reopened.load_uid(1000).unwrap().entries[0].enabled);
         assert!(reopened.remove(1000, "wg:home").unwrap());
         assert!(reopened.load_uid(1000).unwrap().entries.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn xray_geo(id: &str, geoip: Option<&[u8]>, geosite: Option<&[u8]>) -> AlwaysOnDefinition {
+        use base64::Engine;
+        serde_json::from_value(serde_json::json!({
+            "kind": "xrayTun",
+            "profile": {
+                "profileId": id,
+                "config": "{}",
+                "geoAssets": {
+                    "geoipDatB64": geoip.map(|bytes| STANDARD.encode(bytes)),
+                    "geositeDatB64": geosite.map(|bytes| STANDARD.encode(bytes)),
+                },
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn always_on_large_geo_snapshot_survives_reopen_and_removal() {
+        let dir = test_dir("large-geo");
+        let store = AlwaysOnStore::new(dir.join("profiles"));
+        let large = vec![0x4a; 7 * 1024 * 1024];
+        let definition = xray_geo("office", Some(&large), Some(b"site"));
+        assert!(store.insert(1000, definition.clone()).unwrap());
+        assert!(fs::metadata(store.path(1000)).unwrap().len() < 1024);
+
+        let reopened = AlwaysOnStore::new(dir.join("profiles"));
+        assert_eq!(
+            reopened.enabled_definition(1000, "xray:office").unwrap(),
+            Some(definition.clone())
+        );
+        assert!(!reopened.insert(1000, definition).unwrap());
+        assert!(reopened.remove(1000, "xray:office").unwrap());
+        assert_eq!(fs::read_dir(reopened.uid_dir(1000)).unwrap().count(), 1);
+        assert!(reopened
+            .insert(1000, xray_geo("next", None, Some(b"other")))
+            .unwrap());
+        assert_eq!(
+            reopened.enabled_definition(1000, "xray:next").unwrap(),
+            Some(xray_geo("next", None, Some(b"other")))
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn always_on_unreadable_geo_does_not_block_another_enrollment() {
+        use std::os::unix::fs::symlink;
+
+        let dir = test_dir("missing-geo");
+        let store = AlwaysOnStore::new(dir.join("profiles"));
+        store
+            .insert(1000, xray_geo("office", Some(b"ip"), None))
+            .unwrap();
+        store.insert(1000, static_routes("local")).unwrap();
+        let entry = &store.load_uid(1000).unwrap().entries[0];
+        let path = store.geo_path(1000, entry.geo_files.unwrap().slot, GEO_FILES[0]);
+        fs::remove_file(&path).unwrap();
+        let target = dir.join("outside");
+        write_private_file(&target, b"ip").unwrap();
+        symlink(&target, &path).unwrap();
+
+        let (mut core, _) = fake_core(&dir);
+        let report = replay(&mut core, &store).unwrap();
+        assert_eq!((report.started, report.failed), (1, 1));
+        assert_eq!(core.owned(1000)[0].owner, "local");
+        assert!(store.remove(1000, "xray:office").unwrap());
+        assert_eq!(fs::read(target).unwrap(), b"ip");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn always_on_legacy_inline_geo_is_still_loaded() {
+        let dir = test_dir("legacy-geo");
+        let store = AlwaysOnStore::new(dir.join("profiles"));
+        let definition = xray_geo("legacy", Some(b"ip"), None);
+        store
+            .save(
+                1000,
+                &AlwaysOnDocument {
+                    version: LEGACY_VERSION,
+                    paused: false,
+                    entries: vec![StoredEntry {
+                        enabled: true,
+                        definition: definition.clone(),
+                        geo_files: None,
+                    }],
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            store.enabled_definition(1000, "xray:legacy").unwrap(),
+            Some(definition)
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
