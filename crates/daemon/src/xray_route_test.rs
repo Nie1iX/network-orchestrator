@@ -9,7 +9,8 @@ use tonic::{Request, Status};
 
 use net_manager_core::daemon_protocol::{XrayTestRouteParams, XrayTestRouteResult};
 
-const API_TIMEOUT: Duration = Duration::from_secs(3);
+// IPOnDemand can wait on several Xray DNS servers, each with a 4s default timeout.
+const API_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, PartialEq, Message)]
 struct RoutingContext {
