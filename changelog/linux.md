@@ -10,6 +10,11 @@ Release rules: [`docs/versioning.md`](../docs/versioning.md). Everything up to
 
 ## [Unreleased]
 
+### Fixed
+
+- Give `netorch route check --live` up to 20 seconds to evaluate a route when
+  Xray needs to resolve the destination.
+
 ## [0.24.0] - 2026-12-15
 
 Core 0.21.0.
