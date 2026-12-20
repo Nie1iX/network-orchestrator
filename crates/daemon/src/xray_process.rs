@@ -951,7 +951,22 @@ fn assert_staging_dir(uid: u32, name: &str) -> io::Result<PathBuf> {
 /// Geo asset files are data parsed by Xray; a generous cap keeps a hostile or
 /// corrupt caller file from blowing up memory.
 #[cfg(target_os = "linux")]
-const MAX_GEO_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_GEO_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+
+#[cfg(target_os = "linux")]
+pub(crate) fn decode_geo_asset(encoded: &str) -> io::Result<Vec<u8>> {
+    use base64::Engine;
+    if encoded.len() as u64 > 4 * MAX_GEO_ASSET_BYTES.div_ceil(3) {
+        return Err(invalid_input());
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| invalid_input())?;
+    if decoded.is_empty() || decoded.len() as u64 > MAX_GEO_ASSET_BYTES {
+        return Err(invalid_input());
+    }
+    Ok(decoded)
+}
 
 /// Resolve a caller overlay against the installed stock data.
 #[cfg(target_os = "linux")]
@@ -960,7 +975,6 @@ fn effective_geo_asset(
     name: &str,
     managed_dir: &Path,
 ) -> io::Result<Vec<u8>> {
-    use base64::Engine;
     let managed = fs::File::open(managed_dir.join(name))
         .ok()
         .map(|input| {
@@ -971,12 +985,7 @@ fn effective_geo_asset(
         .filter(|bytes| !bytes.is_empty() && bytes.len() as u64 <= MAX_GEO_ASSET_BYTES);
     match encoded {
         Some(data) => {
-            let decoded = base64::engine::general_purpose::STANDARD
-                .decode(data)
-                .map_err(|_| invalid_input())?;
-            if decoded.is_empty() || decoded.len() as u64 > MAX_GEO_ASSET_BYTES {
-                return Err(invalid_input());
-            }
+            let decoded = decode_geo_asset(data)?;
             Ok(match managed.as_deref() {
                 Some(stock) => {
                     net_manager_core::geo_list::merge_geo_list(stock, &decoded).unwrap_or(decoded)
@@ -1025,7 +1034,7 @@ fn stage_geo_assets(
 }
 
 #[cfg(target_os = "linux")]
-fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)

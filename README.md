@@ -521,9 +521,10 @@ available; `netorch --json` emits machine-readable results. Use
 Use `netorch always-on set PROFILE` to start a WireGuard, static-route,
 Xray TUN or Mihomo TUN profile at boot, without signing in or running the GUI.
 Enrollment saves a snapshot (including any config secrets) in root-only daemon
-storage, limited to 8 MiB total per user. Subscription refreshes do not change
-that snapshot. To use a changed configuration, remove the enrollment and enroll
-again. Use `netorch always-on remove xray-tun PROFILE_ID` or
+storage, limited to 8 MiB total per user. Custom Xray GeoIP and GeoSite databases
+are stored separately, with a combined limit of 256 MiB per user. Subscription
+refreshes do not change the snapshot. To use a changed configuration, remove the
+enrollment and enroll again. Use `netorch always-on remove xray-tun PROFILE_ID` or
 `netorch always-on remove mihomo-tun PROFILE_ID` to remove the enrollment and
 disconnect the tunnel.
 
