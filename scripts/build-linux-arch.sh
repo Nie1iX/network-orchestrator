@@ -19,7 +19,7 @@ tar -C "$REPO_ROOT" --exclude=__pycache__ --exclude=target --exclude=node_module
     Cargo.toml Cargo.lock versions.toml build-support LICENSE \
     package.json package-lock.json index.html \
     tsconfig.json vite.config.ts \
-    crates src src-tauri public packaging/linux packaging/arch/xray-NOTICES \
+    crates src src-tauri packaging/linux packaging/arch/xray-NOTICES \
     scripts locales design macos/Sources tests \
     | tar -C "$BUILD_ROOT/build/$PKGNAME-$PKGVER" -xf -
 tar -C "$BUILD_ROOT/build" -czf "$BUILD_ROOT/build/$PKGNAME-$PKGVER.tar.gz" \
